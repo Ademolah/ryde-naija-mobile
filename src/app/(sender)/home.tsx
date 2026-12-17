@@ -3,11 +3,10 @@ import { Animated, Easing, Pressable, ScrollView, Text, View } from "react-nativ
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
-  ArrowUpRight,
+  ArrowRight,
   Bike,
   Car,
   LogOut,
-  MapPin,
   Package,
   Truck,
 } from "lucide-react-native";
@@ -23,7 +22,6 @@ const VEHICLES = [
 export default function SenderHomeScreen() {
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
-  const wallet = useAuthStore((s) => s.wallet);
   const signOut = useAuthStore((s) => s.signOut);
 
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -33,12 +31,12 @@ export default function SenderHomeScreen() {
     Animated.parallel([
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: 450,
+        duration: 400,
         useNativeDriver: true,
       }),
       Animated.timing(slideAnim, {
         toValue: 0,
-        duration: 450,
+        duration: 400,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
@@ -46,10 +44,6 @@ export default function SenderHomeScreen() {
   }, [fadeAnim, slideAnim]);
 
   const firstName = user?.full_name?.split(" ")[0] ?? "there";
-  const balance = Number(wallet?.available_balance ?? 0).toLocaleString("en-NG", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
 
   const handleSignOut = async () => {
     await signOut();
@@ -63,21 +57,22 @@ export default function SenderHomeScreen() {
         contentContainerStyle={{ paddingBottom: 32 }}
         className="px-6 pt-4"
       >
-        {/* Header */}
-        <View className="flex-row items-center justify-between mb-7">
+        {/* Minimal Header */}
+        <View className="flex-row items-center justify-between mb-10">
           <View>
-            <Text className="font-sans text-sm text-slate-secondary">
-              Welcome back
+            <Text className="font-sans text-xs uppercase tracking-widest text-slate-secondary">
+              Lagos Dispatch
             </Text>
-            <Text className="font-bold text-2xl tracking-tight text-obsidian">
+            <Text className="font-bold text-2xl tracking-tight text-obsidian mt-0.5">
               {firstName}
             </Text>
           </View>
           <Pressable
             onPress={handleSignOut}
-            className="w-10 h-10 rounded-full border border-surface-border items-center justify-center bg-surface-subtle"
+            hitSlop={10}
+            className="w-10 h-10 rounded-full border border-surface-border items-center justify-center bg-surface"
           >
-            <LogOut size={17} color="#0B0F19" strokeWidth={1.9} />
+            <LogOut size={17} color="#0B0F19" strokeWidth={1.8} />
           </Pressable>
         </View>
 
@@ -87,54 +82,30 @@ export default function SenderHomeScreen() {
             transform: [{ translateY: slideAnim }],
           }}
         >
-          {/* Minimal Wallet Card */}
-          <View className="bg-obsidian rounded-3xl p-5 mb-6">
-            <Text className="font-medium text-xs text-surface/65 uppercase tracking-wider">
-              Wallet balance
-            </Text>
-            <Text className="font-bold text-3xl text-surface mt-1.5 tracking-tight">
-              ₦{balance}
-            </Text>
-            <View className="flex-row items-center justify-between mt-5 pt-4 border-t border-surface/10">
-              <Text className="font-sans text-xs text-surface/70">
-                {user?.kyc_tier === 2 ? "Verified Business Account" : "Standard Account"}
-              </Text>
-              <Pressable
-                onPress={() => router.push("/(sender)/wallet")}
-                className="flex-row items-center gap-1"
-              >
-                <Text className="font-semibold text-xs text-surface">
-                  View wallet
-                </Text>
-                <ArrowUpRight size={14} color="#FFFFFF" />
-              </Pressable>
-            </View>
-          </View>
+          {/* Editorial Headline — No Cards, No Pills, No Dots */}
+          <Text className="font-bold text-[32px] leading-[38px] tracking-tight text-obsidian mb-2.5">
+            Where are we sending today?
+          </Text>
+          <Text className="font-sans text-[15px] leading-[22px] text-slate-secondary mb-7">
+            Upfront rider offers. Verified PIN handover. Live tracking from pickup to doorstep.
+          </Text>
 
-          {/* Primary Action Bar */}
+          {/* Primary Bold CTA */}
           <Pressable
             onPress={() => router.push("/(sender)/create-delivery")}
-            className="flex-row items-center gap-3.5 p-4 rounded-2xl bg-surface-subtle border border-surface-border mb-7"
+            className="flex-row items-center justify-between h-16 px-6 rounded-2xl bg-obsidian mb-10 active:opacity-90"
           >
-            <View className="w-11 h-11 rounded-xl bg-surface border border-surface-border items-center justify-center">
-              <MapPin size={19} color="#0B0F19" strokeWidth={2} />
-            </View>
-            <View className="flex-1">
-              <Text className="font-semibold text-[15px] text-obsidian">
-                Send a package
-              </Text>
-              <Text className="font-sans text-xs text-slate-secondary mt-0.5">
-                Enter pickup & drop-off addresses
-              </Text>
-            </View>
-            <ArrowUpRight size={18} color="#64748B" />
+            <Text className="font-bold text-base text-surface tracking-tight">
+              Send a package
+            </Text>
+            <ArrowRight size={20} color="#FFFFFF" strokeWidth={2.2} />
           </Pressable>
 
-          {/* Vehicle Quick Select */}
-          <Text className="font-semibold text-xs uppercase tracking-wider text-slate-secondary mb-3">
-            Choose a ride size
+          {/* Hairline Vehicle Selector */}
+          <Text className="font-semibold text-xs uppercase tracking-widest text-slate-secondary mb-3.5">
+            Vehicle size
           </Text>
-          <View className="flex-row gap-3 mb-7">
+          <View className="flex-row gap-3 mb-10">
             {VEHICLES.map((item) => {
               const Icon = item.icon;
               return (
@@ -146,10 +117,10 @@ export default function SenderHomeScreen() {
                       params: { vehicleClass: item.key },
                     })
                   }
-                  className="flex-1 p-3.5 rounded-2xl bg-surface border border-surface-border active:bg-surface-subtle"
+                  className="flex-1 p-4 rounded-2xl bg-surface border border-surface-border active:bg-surface-subtle"
                 >
-                  <Icon size={20} color="#0B0F19" strokeWidth={1.8} />
-                  <Text className="font-semibold text-sm text-obsidian mt-3">
+                  <Icon size={20} color="#0B0F19" strokeWidth={1.7} />
+                  <Text className="font-semibold text-sm text-obsidian mt-3.5">
                     {item.label}
                   </Text>
                   <Text className="font-sans text-[11px] text-slate-secondary mt-0.5 leading-4">
@@ -160,25 +131,23 @@ export default function SenderHomeScreen() {
             })}
           </View>
 
-          {/* Empty Recent Deliveries State */}
-          <Text className="font-semibold text-xs uppercase tracking-wider text-slate-secondary mb-3">
+          {/* Clean Hairline Recent Deliveries */}
+          <Text className="font-semibold text-xs uppercase tracking-widest text-slate-secondary mb-3.5">
             Recent deliveries
           </Text>
-          <View className="rounded-2xl border border-surface-border bg-surface-subtle p-6 items-center">
-            <View className="w-11 h-11 rounded-full bg-surface border border-surface-border items-center justify-center mb-3">
-              <Package size={18} color="#64748B" strokeWidth={1.8} />
-            </View>
-            <Text className="font-semibold text-sm text-obsidian">
-              No active deliveries yet
+          <View className="rounded-2xl border border-surface-border bg-surface p-6 items-center">
+            <Package size={20} color="#94A3B8" strokeWidth={1.6} />
+            <Text className="font-semibold text-sm text-obsidian mt-3">
+              No active deliveries
             </Text>
-            <Text className="font-sans text-xs text-slate-secondary text-center mt-1 mb-4">
-              Book your first dispatch to track riders live from pickup to doorstep.
+            <Text className="font-sans text-xs text-slate-secondary text-center mt-1 mb-5 leading-5">
+              Your ongoing and completed shipments will appear here.
             </Text>
             <Button
               label="Book a delivery"
               variant="secondary"
               onPress={() => router.push("/(sender)/create-delivery")}
-              className="h-11 px-5 rounded-xl"
+              className="h-11 px-6 rounded-xl"
             />
           </View>
         </Animated.View>

@@ -7,16 +7,36 @@ import {
   Platform,
   ScrollView,
   Alert,
+  TextInput,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import Animated, { FadeInDown } from "react-native-reanimated";
-import { ArrowLeft, ArrowRight } from "lucide-react-native";
+import { ArrowLeft, ArrowRight, Eye, EyeOff } from "lucide-react-native";
 import { supabase } from "@/lib/supabase";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth.store";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+
+/**
+ * Strips non-digits, removes any leading '0' after +234, and caps at 10 digits.
+ * Formats visually as "801 234 5678".
+ */
+function formatNigerianLocalPhone(raw: string): string {
+  const digitsOnly = raw.replace(/\D/g, "");
+  const withoutLeadingZeros = digitsOnly.replace(/^0+/, "");
+  const capped = withoutLeadingZeros.slice(0, 10);
+
+  if (capped.length <= 3) return capped;
+  if (capped.length <= 6) return `${capped.slice(0, 3)} ${capped.slice(3)}`;
+  return `${capped.slice(0, 3)} ${capped.slice(3, 6)} ${capped.slice(6)}`;
+}
+
+function toE164Nigeria(localFormatted: string): string {
+  const digits = localFormatted.replace(/\D/g, "");
+  return `+234${digits}`;
+}
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -25,32 +45,58 @@ export default function LoginScreen() {
 
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [fullName, setFullName] = useState("");
-  const [phoneNumber, setPhoneNumber] = useState("+234");
+  const [localPhone, setLocalPhone] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const handlePhoneChange = (text: string) => {
+    setLocalPhone(formatNigerianLocalPhone(text));
+  };
+
   const handleSubmit = async () => {
-    if (!email.trim() || password.length < 6) {
+    const cleanEmail = email.trim();
+    const rawLocalDigits = localPhone.replace(/\D/g, "");
+    const e164Phone = toE164Nigeria(localPhone);
+
+    if (!cleanEmail || password.length < 6) {
       Alert.alert("Check details", "Enter a valid email and password (min 6 characters).");
       return;
     }
 
-    if (mode === "signup" && (fullName.trim().length < 2 || phoneNumber.trim().length < 10)) {
-      Alert.alert("Check details", "Enter your full name and phone number.");
-      return;
+    if (mode === "signup") {
+      if (fullName.trim().length < 2) {
+        Alert.alert("Check details", "Enter your full name.");
+        return;
+      }
+
+      if (rawLocalDigits.length !== 10 || rawLocalDigits.startsWith("0")) {
+        Alert.alert(
+          "Invalid phone number",
+          "Enter 10 digits after +234 (for example: 801 234 5678). Do not start with 0."
+        );
+        return;
+      }
+
+      if (password !== confirmPassword) {
+        Alert.alert("Passwords do not match", "Make sure both password fields are identical.");
+        return;
+      }
     }
 
     setLoading(true);
     try {
       if (mode === "signup") {
         const { data, error } = await supabase.auth.signUp({
-          email: email.trim(),
+          email: cleanEmail,
           password,
           options: {
             data: {
               full_name: fullName.trim(),
-              phone_number: phoneNumber.trim(),
+              phone_number: e164Phone,
               role,
             },
           },
@@ -67,57 +113,17 @@ export default function LoginScreen() {
         }
 
         await api.post("/auth/bootstrap", {
-          phoneNumber: phoneNumber.trim(),
+          phoneNumber: e164Phone,
           fullName: fullName.trim(),
-          email: email.trim(),
+          email: cleanEmail,
           role,
         });
       } else {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
+        const { error } = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
           password,
         });
         if (error) throw error;
-
-        // If user confirmed email before bootstrap ran, auto-bootstrap from user_metadata
-        let existingUser = await fetchMe();
-        if (!existingUser && data.user) {
-          const meta = data.user.user_metadata ?? {};
-          const metaName =
-            typeof meta.full_name === "string" && meta.full_name.trim().length >= 2
-              ? meta.full_name.trim()
-              : fullName.trim();
-          const metaPhone =
-            typeof meta.phone_number === "string" && meta.phone_number.trim().length >= 10
-              ? meta.phone_number.trim()
-              : phoneNumber.trim();
-          const metaRole =
-            meta.role === "RIDER" || meta.role === "SENDER" ? meta.role : role;
-
-          if (metaName.length >= 2 && metaPhone.length >= 10) {
-            await api.post("/auth/bootstrap", {
-              phoneNumber: metaPhone,
-              fullName: metaName,
-              email: data.user.email ?? email.trim(),
-              role: metaRole,
-            });
-            existingUser = await fetchMe();
-          } else {
-            Alert.alert(
-              "Finish setup",
-              "Your email is confirmed. Please switch to Create account details or enter your name and phone number to finish setting up your profile."
-            );
-            setMode("signup");
-            return;
-          }
-        }
-
-        if (existingUser?.role === "RIDER") {
-          router.replace("/(rider)/radar");
-        } else {
-          router.replace("/(sender)/home");
-        }
-        return;
       }
 
       const user = await fetchMe();
@@ -142,7 +148,7 @@ export default function LoginScreen() {
         className="flex-1"
       >
         <ScrollView
-          contentContainerStyle={{ flexGrow: 1 }}
+          contentContainerStyle={{ flexGrow: 1, paddingBottom: 32 }}
           keyboardShouldPersistTaps="handled"
           className="px-6 py-4"
         >
@@ -206,7 +212,7 @@ export default function LoginScreen() {
           {/* Form Fields */}
           <Animated.View
             entering={FadeInDown.duration(450).delay(180)}
-            className="gap-4 mb-8"
+            className="gap-5 mb-8"
           >
             {mode === "signup" ? (
               <>
@@ -217,13 +223,32 @@ export default function LoginScreen() {
                   onChangeText={setFullName}
                   autoCapitalize="words"
                 />
-                <Input
-                  label="Phone number"
-                  placeholder="+2348012345678"
-                  value={phoneNumber}
-                  onChangeText={setPhoneNumber}
-                  keyboardType="phone-pad"
-                />
+
+                {/* Spacious +234 Phone Number Input */}
+                <View>
+                  <Text className="font-medium text-sm text-obsidian mb-2">
+                    Phone number
+                  </Text>
+                  <View className="flex-row items-center h-14 rounded-xl border border-surface-border bg-surface-subtle overflow-hidden">
+                    <View className="h-full px-4 border-r border-surface-border items-center justify-center bg-surface">
+                      <Text className="font-semibold text-[15px] text-obsidian">
+                        +234
+                      </Text>
+                    </View>
+                    <TextInput
+                      value={localPhone}
+                      onChangeText={handlePhoneChange}
+                      placeholder="801 234 5678"
+                      placeholderTextColor="#94A3B8"
+                      keyboardType="phone-pad"
+                      maxLength={12}
+                      className="flex-1 h-full px-4 font-sans text-[15px] text-obsidian tracking-wide"
+                    />
+                  </View>
+                  <Text className="font-sans text-xs text-slate-secondary mt-1.5">
+                    Enter 10 digits without the leading 0.
+                  </Text>
+                </View>
               </>
             ) : null}
 
@@ -235,13 +260,71 @@ export default function LoginScreen() {
               keyboardType="email-address"
               autoCapitalize="none"
             />
-            <Input
-              label="Password"
-              placeholder="Enter password"
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-            />
+
+            {/* Password Input with Show/Hide Toggle */}
+            <View>
+              <Text className="font-medium text-sm text-obsidian mb-2">
+                Password
+              </Text>
+              <View className="flex-row items-center h-14 rounded-xl border border-surface-border bg-surface-subtle px-4">
+                <TextInput
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder="Enter password"
+                  placeholderTextColor="#94A3B8"
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  className="flex-1 h-full font-sans text-[15px] text-obsidian"
+                />
+                <Pressable
+                  onPress={() => setShowPassword((prev) => !prev)}
+                  hitSlop={10}
+                  className="pl-3"
+                >
+                  {showPassword ? (
+                    <EyeOff size={18} color="#64748B" />
+                  ) : (
+                    <Eye size={18} color="#64748B" />
+                  )}
+                </Pressable>
+              </View>
+            </View>
+
+            {/* Repeat Password (Create Account only) */}
+            {mode === "signup" ? (
+              <View>
+                <Text className="font-medium text-sm text-obsidian mb-2">
+                  Confirm password
+                </Text>
+                <View className="flex-row items-center h-14 rounded-xl border border-surface-border bg-surface-subtle px-4">
+                  <TextInput
+                    value={confirmPassword}
+                    onChangeText={setConfirmPassword}
+                    placeholder="Re-enter password"
+                    placeholderTextColor="#94A3B8"
+                    secureTextEntry={!showConfirmPassword}
+                    autoCapitalize="none"
+                    className="flex-1 h-full font-sans text-[15px] text-obsidian"
+                  />
+                  <Pressable
+                    onPress={() => setShowConfirmPassword((prev) => !prev)}
+                    hitSlop={10}
+                    className="pl-3"
+                  >
+                    {showConfirmPassword ? (
+                      <EyeOff size={18} color="#64748B" />
+                    ) : (
+                      <Eye size={18} color="#64748B" />
+                    )}
+                  </Pressable>
+                </View>
+                {confirmPassword.length > 0 && confirmPassword !== password ? (
+                  <Text className="font-sans text-xs text-red-600 mt-1.5">
+                    Passwords do not match
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
           </Animated.View>
 
           {/* Primary Submit */}

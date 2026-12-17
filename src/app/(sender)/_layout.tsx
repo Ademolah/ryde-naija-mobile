@@ -1,5 +1,5 @@
 import { Tabs } from "expo-router";
-import { Home, Wallet } from "lucide-react-native";
+import { Home, Settings } from "lucide-react-native";
 
 export default function SenderLayout() {
   return (
@@ -34,11 +34,11 @@ export default function SenderLayout() {
         }}
       />
       <Tabs.Screen
-        name="wallet"
+        name="settings"
         options={{
-          title: "Wallet",
+          title: "Settings",
           tabBarIcon: ({ color, size }) => (
-            <Wallet size={size - 2} color={color} strokeWidth={2} />
+            <Settings size={size - 2} color={color} strokeWidth={2} />
           ),
         }}
       />
