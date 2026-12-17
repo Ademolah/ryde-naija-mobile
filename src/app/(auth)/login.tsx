@@ -47,8 +47,16 @@ export default function LoginScreen() {
         const { data, error } = await supabase.auth.signUp({
           email: email.trim(),
           password,
+          options: {
+            data: {
+              full_name: fullName.trim(),
+              phone_number: phoneNumber.trim(),
+              role,
+            },
+          },
         });
         if (error) throw error;
+
         if (!data.session) {
           Alert.alert(
             "Verify your email",
@@ -65,11 +73,51 @@ export default function LoginScreen() {
           role,
         });
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
+        const { data, error } = await supabase.auth.signInWithPassword({
           email: email.trim(),
           password,
         });
         if (error) throw error;
+
+        // If user confirmed email before bootstrap ran, auto-bootstrap from user_metadata
+        let existingUser = await fetchMe();
+        if (!existingUser && data.user) {
+          const meta = data.user.user_metadata ?? {};
+          const metaName =
+            typeof meta.full_name === "string" && meta.full_name.trim().length >= 2
+              ? meta.full_name.trim()
+              : fullName.trim();
+          const metaPhone =
+            typeof meta.phone_number === "string" && meta.phone_number.trim().length >= 10
+              ? meta.phone_number.trim()
+              : phoneNumber.trim();
+          const metaRole =
+            meta.role === "RIDER" || meta.role === "SENDER" ? meta.role : role;
+
+          if (metaName.length >= 2 && metaPhone.length >= 10) {
+            await api.post("/auth/bootstrap", {
+              phoneNumber: metaPhone,
+              fullName: metaName,
+              email: data.user.email ?? email.trim(),
+              role: metaRole,
+            });
+            existingUser = await fetchMe();
+          } else {
+            Alert.alert(
+              "Finish setup",
+              "Your email is confirmed. Please switch to Create account details or enter your name and phone number to finish setting up your profile."
+            );
+            setMode("signup");
+            return;
+          }
+        }
+
+        if (existingUser?.role === "RIDER") {
+          router.replace("/(rider)/radar");
+        } else {
+          router.replace("/(sender)/home");
+        }
+        return;
       }
 
       const user = await fetchMe();
