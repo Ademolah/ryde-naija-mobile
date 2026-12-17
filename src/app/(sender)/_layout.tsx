@@ -1,0 +1,49 @@
+import { Tabs } from "expo-router";
+import { Home, Wallet } from "lucide-react-native";
+
+export default function SenderLayout() {
+  return (
+    <Tabs
+      screenOptions={{
+        headerShown: false,
+        tabBarActiveTintColor: "#0B0F19",
+        tabBarInactiveTintColor: "#94A3B8",
+        tabBarStyle: {
+          backgroundColor: "#FFFFFF",
+          borderTopColor: "#E2E8F0",
+          borderTopWidth: 1,
+          height: 64,
+          paddingBottom: 10,
+          paddingTop: 8,
+          elevation: 0,
+          shadowOpacity: 0,
+        },
+        tabBarLabelStyle: {
+          fontFamily: "PlusJakartaSans_600SemiBold",
+          fontSize: 11,
+        },
+      }}
+    >
+      <Tabs.Screen
+        name="home"
+        options={{
+          title: "Home",
+          tabBarIcon: ({ color, size }) => (
+            <Home size={size - 2} color={color} strokeWidth={2} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="wallet"
+        options={{
+          title: "Wallet",
+          tabBarIcon: ({ color, size }) => (
+            <Wallet size={size - 2} color={color} strokeWidth={2} />
+          ),
+        }}
+      />
+      <Tabs.Screen name="create-delivery" options={{ href: null }} />
+      <Tabs.Screen name="bidding/[id]" options={{ href: null }} />
+    </Tabs>
+  );
+}
