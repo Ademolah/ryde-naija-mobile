@@ -66,8 +66,8 @@ export default function CreateDeliveryScreen() {
         const data = res.data.data as PriceQuote;
         setQuote(data);
         setOfferFee(data.recommended);
-      } catch {
-        // Fallback if backend is unreachable
+      } catch (err) {
+        console.log("QUOTE ERROR:", err);
         if (!active) return;
         setQuote(null);
       } finally {

@@ -44,6 +44,7 @@ export default function SenderLayout() {
       />
       <Tabs.Screen name="create-delivery" options={{ href: null }} />
       <Tabs.Screen name="bidding/[id]" options={{ href: null }} />
+      <Tabs.Screen name="track/[id]" options={{ href: null }} />
     </Tabs>
   );
 }

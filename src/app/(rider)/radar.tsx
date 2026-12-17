@@ -70,15 +70,19 @@ export default function RiderRadarScreen() {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status === "granted") {
           const emitGps = async () => {
-            const loc = await Location.getCurrentPositionAsync({
-              accuracy: Location.Accuracy.Balanced,
-            });
-            socket.emit("courier:location:update", {
-              cityCode: "LOS",
-              lat: loc.coords.latitude,
-              lng: loc.coords.longitude,
-              vehicleClass: "BIKE",
-            });
+            try {
+              const loc = await Location.getCurrentPositionAsync({
+                accuracy: Location.Accuracy.Balanced,
+              });
+              socket.emit("courier:location:update", {
+                cityCode: "LOS",
+                lat: loc.coords.latitude,
+                lng: loc.coords.longitude,
+                vehicleClass: "BIKE",
+              });
+            } catch {
+              // Ignore transient GPS read errors while polling
+            }
           };
           void emitGps();
           locationTimer = setInterval(() => void emitGps(), 4000);

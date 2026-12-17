@@ -58,27 +58,35 @@ export default function BiddingScreen() {
   }, [id]);
 
   const handleAccept = async (bidId: string) => {
-    setAcceptingId(bidId);
-    try {
-      await api.post(
-        `/dispatch/deliveries/${id}/bids/${bidId}/accept`,
-        {},
-        {
-          headers: {
-            "Idempotency-Key": `accept-${bidId}-${Date.now()}`,
-          },
-        }
-      );
-      Alert.alert("Rider assigned", "Your rider is on the way to pickup.");
-      router.replace("/(sender)/home");
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Could not accept this offer.";
-      Alert.alert("Offer unavailable", message);
-    } finally {
-      setAcceptingId(null);
-    }
-  };
+  setAcceptingId(bidId);
+  try {
+    const res = await api.post(
+      `/dispatch/deliveries/${id}/bids/${bidId}/accept`,
+      {},
+      {
+        headers: {
+          "Idempotency-Key": `accept-${bidId}-${Date.now()}`,
+        },
+      }
+    );
+    const accepted = res.data.data;
+    Alert.alert("Rider assigned", "Your rider is on the way to pickup.");
+    router.replace({
+      pathname: "/(sender)/track/[id]",
+      params: {
+        id,
+        trackingCode: trackingCode ?? accepted?.tracking_code,
+        pickupPin: accepted?.pickup_pin,
+      },
+    });
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error ? err.message : "Could not accept this offer.";
+    Alert.alert("Offer unavailable", message);
+  } finally {
+    setAcceptingId(null);
+  }
+};
 
   return (
     <SafeAreaView className="flex-1 bg-surface">
