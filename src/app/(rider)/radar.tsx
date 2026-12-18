@@ -16,6 +16,9 @@ import { getSocket } from "@/lib/socket";
 import { useAuthStore } from "@/store/auth.store";
 import { Button } from "@/components/ui/Button";
 
+type CityCode = "LOS" | "ABV" | "PHC";
+type VehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
+
 interface DeliveryRequest {
   deliveryId: string;
   trackingCode: string;
@@ -33,6 +36,20 @@ export default function RiderRadarScreen() {
   const user = useAuthStore((s) => s.user);
   const signOut = useAuthStore((s) => s.signOut);
 
+  // Pull city/vehicle from the rider profile when available; fall back safely
+  const riderMeta = user as
+    | (typeof user & {
+        city_code?: CityCode;
+        vehicle_class?: VehicleClass;
+        rider_profile?: { city_code?: CityCode; vehicle_class?: VehicleClass };
+      })
+    | null;
+
+  const cityCode: CityCode =
+    riderMeta?.city_code ?? riderMeta?.rider_profile?.city_code ?? "LOS";
+  const vehicleClass: VehicleClass =
+    riderMeta?.vehicle_class ?? riderMeta?.rider_profile?.vehicle_class ?? "BIKE";
+
   const [isOnline, setIsOnline] = useState(false);
   const [requests, setRequests] = useState<DeliveryRequest[]>([]);
   const [biddingId, setBiddingId] = useState<string | null>(null);
@@ -43,9 +60,11 @@ export default function RiderRadarScreen() {
 
     const syncSocket = async () => {
       const socket = await getSocket();
+      if (!mounted) return;
+
       socket.emit("courier:status:toggle", {
         isOnline,
-        cityCode: "LOS",
+        cityCode,
       });
 
       socket.off("delivery:new_request");
@@ -68,23 +87,29 @@ export default function RiderRadarScreen() {
 
       if (isOnline) {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status === "granted") {
-          const emitGps = async () => {
-            try {
-              const loc = await Location.getCurrentPositionAsync({
-                accuracy: Location.Accuracy.Balanced,
-              });
-              socket.emit("courier:location:update", {
-                cityCode: "LOS",
-                lat: loc.coords.latitude,
-                lng: loc.coords.longitude,
-                vehicleClass: "BIKE",
-              });
-            } catch {
-              // Ignore transient GPS read errors while polling
-            }
-          };
-          void emitGps();
+        if (!mounted || status !== "granted") return;
+
+        const emitGps = async () => {
+          if (!mounted) return;
+          try {
+            const loc = await Location.getCurrentPositionAsync({
+              accuracy: Location.Accuracy.Balanced,
+            });
+            if (!mounted) return;
+
+            socket.emit("courier:location:update", {
+              cityCode,
+              lat: loc.coords.latitude,
+              lng: loc.coords.longitude,
+              vehicleClass,
+            });
+          } catch {
+            // Ignore transient GPS read errors while polling
+          }
+        };
+
+        void emitGps();
+        if (mounted) {
           locationTimer = setInterval(() => void emitGps(), 4000);
         }
       }
@@ -94,9 +119,12 @@ export default function RiderRadarScreen() {
 
     return () => {
       mounted = false;
-      if (locationTimer) clearInterval(locationTimer);
+      if (locationTimer) {
+        clearInterval(locationTimer);
+        locationTimer = null;
+      }
     };
-  }, [isOnline, router]);
+  }, [isOnline, cityCode, vehicleClass, router]);
 
   const handleAcceptOffer = async (req: DeliveryRequest) => {
     setBiddingId(req.deliveryId);
@@ -132,7 +160,7 @@ export default function RiderRadarScreen() {
         <View className="flex-row items-center justify-between mb-6">
           <View>
             <Text className="font-sans text-xs text-slate-secondary">
-              {user?.full_name ?? "Rider"}
+              {user?.full_name ?? "Rider"} · {cityCode} · {vehicleClass.replace("_", " ")}
             </Text>
             <Text className="font-bold text-2xl tracking-tight text-obsidian">
               Available jobs
