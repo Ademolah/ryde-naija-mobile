@@ -19,10 +19,6 @@ import { useAuthStore } from "@/store/auth.store";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 
-/**
- * Strips non-digits, removes any leading '0' after +234, and caps at 10 digits.
- * Formats visually as "801 234 5678".
- */
 function formatNigerianLocalPhone(raw: string): string {
   const digitsOnly = raw.replace(/\D/g, "");
   const withoutLeadingZeros = digitsOnly.replace(/^0+/, "");
@@ -89,6 +85,8 @@ export default function LoginScreen() {
 
     setLoading(true);
     try {
+      let authMeta: Record<string, string> | undefined;
+
       if (mode === "signup") {
         const { data, error } = await supabase.auth.signUp({
           email: cleanEmail,
@@ -119,15 +117,41 @@ export default function LoginScreen() {
           role,
         });
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
+        const { data, error } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
           password,
         });
         if (error) throw error;
+        authMeta = data.user?.user_metadata as Record<string, string> | undefined;
       }
 
-      const user = await fetchMe();
-      if (user?.role === "RIDER") {
+      let user = await fetchMe();
+
+      // If signed in after email verification and public.users row wasn't bootstrapped yet
+      if (!user && mode === "signin" && authMeta?.phone_number) {
+        await api.post("/auth/bootstrap", {
+          phoneNumber: authMeta.phone_number,
+          fullName: authMeta.full_name ?? cleanEmail.split("@")[0],
+          email: cleanEmail,
+          role: (authMeta.role?.toUpperCase() === "RIDER" ? "RIDER" : "SENDER"),
+        });
+        user = await fetchMe();
+      }
+
+      if (!user) {
+        Alert.alert(
+          "Could not load profile",
+          "Your account authenticated, but we could not fetch your profile. Please check your connection and try again."
+        );
+        return;
+      }
+
+      const resolvedRole = String(user.role ?? "").toUpperCase();
+      if (__DEV__) {
+        console.log("[AUTH] Signed in:", user.email, "role:", resolvedRole);
+      }
+
+      if (resolvedRole === "RIDER") {
         router.replace("/(rider)/radar");
       } else {
         router.replace("/(sender)/home");
@@ -167,7 +191,7 @@ export default function LoginScreen() {
             </Text>
             <Text className="font-sans text-[15px] text-slate-secondary leading-6">
               {mode === "signin"
-                ? "Sign in to book deliveries or manage your wallet."
+                ? "Sign in to book deliveries or manage your trips."
                 : role === "RIDER"
                 ? "Start delivering across your city with a daily fee cap."
                 : "Just your name, phone, and email to get started."}
@@ -224,7 +248,6 @@ export default function LoginScreen() {
                   autoCapitalize="words"
                 />
 
-                {/* Spacious +234 Phone Number Input */}
                 <View>
                   <Text className="font-medium text-sm text-obsidian mb-2">
                     Phone number
@@ -261,7 +284,6 @@ export default function LoginScreen() {
               autoCapitalize="none"
             />
 
-            {/* Password Input with Show/Hide Toggle */}
             <View>
               <Text className="font-medium text-sm text-obsidian mb-2">
                 Password
@@ -290,7 +312,6 @@ export default function LoginScreen() {
               </View>
             </View>
 
-            {/* Repeat Password (Create Account only) */}
             {mode === "signup" ? (
               <View>
                 <Text className="font-medium text-sm text-obsidian mb-2">
@@ -327,7 +348,6 @@ export default function LoginScreen() {
             ) : null}
           </Animated.View>
 
-          {/* Primary Submit */}
           <Button
             label={mode === "signin" ? "Sign in" : "Create account"}
             loading={loading}
