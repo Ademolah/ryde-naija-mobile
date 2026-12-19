@@ -1,16 +1,30 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
+  Animated,
+  Easing,
   Pressable,
   ScrollView,
+  StatusBar,
+  StyleSheet,
   Switch,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as Location from "expo-location";
-import { LogOut, MapPin, Navigation } from "lucide-react-native";
+import {
+  Clock,
+  LogOut,
+  MapPin,
+  Minus,
+  Navigation,
+  Plus,
+  SlidersHorizontal,
+  X,
+} from "lucide-react-native";
 import { api } from "@/lib/api";
 import { getSocket } from "@/lib/socket";
 import { useAuthStore } from "@/store/auth.store";
@@ -29,6 +43,160 @@ interface DeliveryRequest {
   senderOfferFee: number;
   fairbandFloor: number;
   fairbandCeiling: number;
+  isPod?: boolean;
+}
+
+interface PendingBidState {
+  offeredFee: number;
+  etaMinutes: number;
+  expiresAtMs: number;
+  totalMs: number;
+  expired: boolean;
+}
+
+const ETA_OPTIONS = [5, 10, 15, 20];
+const DEFAULT_ETA = 10;
+const FALLBACK_BID_TTL_MS = 15_000;
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  const axiosData = (
+    err as {
+      response?: {
+        data?: { message?: string; error?: { message?: string } };
+      };
+    }
+  )?.response?.data;
+  if (axiosData?.message) return axiosData.message;
+  if (axiosData?.error?.message) return axiosData.error.message;
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === "object" && err !== null && "message" in err) {
+    return String((err as { message: unknown }).message);
+  }
+  return fallback;
+}
+
+function formatNaira(amount: number): string {
+  return `₦${Math.round(amount).toLocaleString("en-NG")}`;
+}
+
+function buildIncreaseChips(
+  senderOffer: number,
+  ceiling: number
+): Array<{ label: string; value: number }> {
+  const chips: Array<{ label: string; value: number }> = [];
+  const steps = [100, 200, 500, 1000];
+
+  for (const step of steps) {
+    const candidate = senderOffer + step;
+    if (candidate < ceiling && chips.length < 3) {
+      chips.push({ label: `+₦${step.toLocaleString("en-NG")}`, value: candidate });
+    }
+  }
+
+  if (ceiling > senderOffer) {
+    chips.push({ label: "Max", value: ceiling });
+  }
+
+  return chips;
+}
+
+function CountdownProgressBar({
+  expiresAtMs,
+  totalMs,
+  onExpire,
+}: {
+  expiresAtMs: number;
+  totalMs: number;
+  onExpire?: () => void;
+}) {
+  const safeTotal = Math.max(1000, totalMs);
+  const progressAnim = useRef(
+    new Animated.Value(
+      Math.max(0, Math.min(1, (expiresAtMs - Date.now()) / safeTotal))
+    )
+  ).current;
+  const [secondsLeft, setSecondsLeft] = useState(() =>
+    Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000))
+  );
+  const onExpireRef = useRef(onExpire);
+  onExpireRef.current = onExpire;
+  const firedRef = useRef(false);
+
+  useEffect(() => {
+    firedRef.current = false;
+    const remaining = Math.max(0, expiresAtMs - Date.now());
+    progressAnim.setValue(Math.max(0, Math.min(1, remaining / safeTotal)));
+
+    if (remaining <= 0) {
+      setSecondsLeft(0);
+      if (!firedRef.current) {
+        firedRef.current = true;
+        onExpireRef.current?.();
+      }
+      return;
+    }
+
+    const anim = Animated.timing(progressAnim, {
+      toValue: 0,
+      duration: remaining,
+      easing: Easing.linear,
+      useNativeDriver: false,
+    });
+    anim.start();
+
+    const interval = setInterval(() => {
+      const rem = expiresAtMs - Date.now();
+      setSecondsLeft(Math.max(0, Math.ceil(rem / 1000)));
+      if (rem <= 0) {
+        clearInterval(interval);
+        if (!firedRef.current) {
+          firedRef.current = true;
+          onExpireRef.current?.();
+        }
+      }
+    }, 250);
+
+    return () => {
+      anim.stop();
+      clearInterval(interval);
+    };
+  }, [expiresAtMs, safeTotal, progressAnim]);
+
+  const ratio = Math.max(0, Math.min(1, (secondsLeft * 1000) / safeTotal));
+  const barColor =
+    ratio > 0.45 ? "#059669" : ratio > 0.25 ? "#D97706" : "#DC2626";
+
+  const widthInterpolate = progressAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0%", "100%"],
+  });
+
+  return (
+    <View>
+      <View className="flex-row items-center justify-between mb-1.5">
+        <View className="flex-row items-center gap-1">
+          <Clock size={12} color={barColor} strokeWidth={2.2} />
+          <Text
+            style={{ color: barColor }}
+            className="font-semibold text-xs"
+          >
+            {secondsLeft > 0 ? `Waiting for sender · ${secondsLeft}s` : "Offer expired"}
+          </Text>
+        </View>
+        <Text className="font-sans text-[11px] text-slate-secondary">
+          Binding offer
+        </Text>
+      </View>
+      <View style={styles.progressTrack}>
+        <Animated.View
+          style={[
+            styles.progressFill,
+            { width: widthInterpolate, backgroundColor: barColor },
+          ]}
+        />
+      </View>
+    </View>
+  );
 }
 
 export default function RiderRadarScreen() {
@@ -36,7 +204,6 @@ export default function RiderRadarScreen() {
   const user = useAuthStore((s) => s.user);
   const signOut = useAuthStore((s) => s.signOut);
 
-  // Pull city/vehicle from the rider profile when available; fall back safely
   const riderMeta = user as
     | (typeof user & {
         city_code?: CityCode;
@@ -53,37 +220,61 @@ export default function RiderRadarScreen() {
   const [isOnline, setIsOnline] = useState(false);
   const [requests, setRequests] = useState<DeliveryRequest[]>([]);
   const [biddingId, setBiddingId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [offerDrafts, setOfferDrafts] = useState<Record<string, string>>({});
+  const [etaDrafts, setEtaDrafts] = useState<Record<string, number>>({});
+  const [pendingBids, setPendingBids] = useState<Record<string, PendingBidState>>({});
 
   useEffect(() => {
     let mounted = true;
     let locationTimer: ReturnType<typeof setInterval> | null = null;
+    let socketRef: Awaited<ReturnType<typeof getSocket>> | null = null;
+
+    const onNewRequest = (payload: DeliveryRequest) => {
+      if (!mounted) return;
+      setRequests((prev) => [
+        payload,
+        ...prev.filter((r) => r.deliveryId !== payload.deliveryId),
+      ]);
+      setPendingBids((prev) => {
+        if (!prev[payload.deliveryId]?.expired) return prev;
+        const next = { ...prev };
+        delete next[payload.deliveryId];
+        return next;
+      });
+    };
+
+    const onAssigned = (payload: { deliveryId: string }) => {
+      if (!mounted) return;
+      setPendingBids((prev) => {
+        const next = { ...prev };
+        delete next[payload.deliveryId];
+        return next;
+      });
+      setRequests((prev) =>
+        prev.filter((r) => r.deliveryId !== payload.deliveryId)
+      );
+      router.push({
+        pathname: "/(rider)/active-trip/[id]",
+        params: { id: payload.deliveryId },
+      });
+    };
 
     const syncSocket = async () => {
       const socket = await getSocket();
       if (!mounted) return;
+      socketRef = socket;
 
       socket.emit("courier:status:toggle", {
         isOnline,
         cityCode,
       });
 
-      socket.off("delivery:new_request");
-      socket.on("delivery:new_request", (payload: DeliveryRequest) => {
-        if (!mounted) return;
-        setRequests((prev) => [
-          payload,
-          ...prev.filter((r) => r.deliveryId !== payload.deliveryId),
-        ]);
-      });
+      socket.off("delivery:new_request", onNewRequest);
+      socket.on("delivery:new_request", onNewRequest);
 
-      socket.off("delivery:assigned");
-      socket.on("delivery:assigned", (payload: { deliveryId: string }) => {
-        if (!mounted) return;
-        router.push({
-          pathname: "/(rider)/active-trip/[id]",
-          params: { id: payload.deliveryId },
-        });
-      });
+      socket.off("delivery:assigned", onAssigned);
+      socket.on("delivery:assigned", onAssigned);
 
       if (isOnline) {
         const { status } = await Location.requestForegroundPermissionsAsync();
@@ -119,6 +310,10 @@ export default function RiderRadarScreen() {
 
     return () => {
       mounted = false;
+      if (socketRef) {
+        socketRef.off("delivery:new_request", onNewRequest);
+        socketRef.off("delivery:assigned", onAssigned);
+      }
       if (locationTimer) {
         clearInterval(locationTimer);
         locationTimer = null;
@@ -126,22 +321,112 @@ export default function RiderRadarScreen() {
     };
   }, [isOnline, cityCode, vehicleClass, router]);
 
-  const handleAcceptOffer = async (req: DeliveryRequest) => {
+  const markBidExpired = useCallback((deliveryId: string) => {
+    setPendingBids((prev) => {
+      const current = prev[deliveryId];
+      if (!current || current.expired) return prev;
+      return {
+        ...prev,
+        [deliveryId]: { ...current, expired: true },
+      };
+    });
+  }, []);
+
+  const handleDismissRequest = (deliveryId: string) => {
+    setRequests((prev) => prev.filter((r) => r.deliveryId !== deliveryId));
+    setPendingBids((prev) => {
+      const next = { ...prev };
+      delete next[deliveryId];
+      return next;
+    });
+    if (expandedId === deliveryId) setExpandedId(null);
+  };
+
+  const handleSubmitBid = async (
+    req: DeliveryRequest,
+    offeredFee: number,
+    etaMinutes: number
+  ) => {
+    if (
+      !Number.isFinite(offeredFee) ||
+      offeredFee < req.fairbandFloor ||
+      offeredFee > req.fairbandCeiling
+    ) {
+      Alert.alert(
+        "Outside FairBand limit",
+        `Enter an amount between ${formatNaira(req.fairbandFloor)} and ${formatNaira(req.fairbandCeiling)}.`
+      );
+      return;
+    }
+
     setBiddingId(req.deliveryId);
     try {
-      await api.post(`/dispatch/deliveries/${req.deliveryId}/bids`, {
-        offeredFee: req.senderOfferFee,
-        etaMinutes: 12,
+      const res = await api.post(`/dispatch/deliveries/${req.deliveryId}/bids`, {
+        offeredFee: Math.round(offeredFee),
+        etaMinutes,
       });
-      Alert.alert("Offer sent", "Waiting for the sender to confirm.");
-      setRequests((prev) => prev.filter((r) => r.deliveryId !== req.deliveryId));
+
+      const returnedExpiresAt = res?.data?.data?.expires_at as string | undefined;
+      const now = Date.now();
+      const parsedExpiry = returnedExpiresAt
+        ? Date.parse(returnedExpiresAt)
+        : NaN;
+      const expiresAtMs =
+        Number.isFinite(parsedExpiry) && parsedExpiry > now
+          ? parsedExpiry
+          : now + FALLBACK_BID_TTL_MS;
+
+      setExpandedId(null);
+      setPendingBids((prev) => ({
+        ...prev,
+        [req.deliveryId]: {
+          offeredFee: Math.round(offeredFee),
+          etaMinutes,
+          expiresAtMs,
+          totalMs: Math.max(1000, expiresAtMs - now),
+          expired: false,
+        },
+      }));
     } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : "Could not send offer.";
-      Alert.alert("Unavailable", message);
+      Alert.alert(
+        "Unavailable",
+        extractErrorMessage(err, "Could not send offer.")
+      );
     } finally {
       setBiddingId(null);
     }
+  };
+
+  const handleToggleCounter = (req: DeliveryRequest) => {
+    if (expandedId === req.deliveryId) {
+      setExpandedId(null);
+      return;
+    }
+    setOfferDrafts((prev) => ({
+      ...prev,
+      [req.deliveryId]:
+        prev[req.deliveryId] ?? String(Math.round(req.senderOfferFee)),
+    }));
+    setEtaDrafts((prev) => ({
+      ...prev,
+      [req.deliveryId]: prev[req.deliveryId] ?? DEFAULT_ETA,
+    }));
+    setExpandedId(req.deliveryId);
+  };
+
+  const handleStepOffer = (req: DeliveryRequest, delta: number) => {
+    const currentRaw = Number(
+      offerDrafts[req.deliveryId] ?? req.senderOfferFee
+    );
+    const base = Number.isFinite(currentRaw) ? currentRaw : req.senderOfferFee;
+    const clamped = Math.max(
+      req.fairbandFloor,
+      Math.min(req.fairbandCeiling, Math.round((base + delta) / 50) * 50)
+    );
+    setOfferDrafts((prev) => ({
+      ...prev,
+      [req.deliveryId]: String(clamped),
+    }));
   };
 
   const handleSignOut = async () => {
@@ -151,16 +436,19 @@ export default function RiderRadarScreen() {
 
   return (
     <SafeAreaView className="flex-1 bg-surface">
+      <StatusBar barStyle="dark-content" />
       <ScrollView
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         className="px-6 pt-4"
-        contentContainerStyle={{ paddingBottom: 32 }}
+        contentContainerStyle={{ paddingBottom: 36 }}
       >
         {/* Top Row */}
         <View className="flex-row items-center justify-between mb-6">
           <View>
             <Text className="font-sans text-xs text-slate-secondary">
-              {user?.full_name ?? "Rider"} · {cityCode} · {vehicleClass.replace("_", " ")}
+              {user?.full_name ?? "Rider"} · {cityCode} ·{" "}
+              {vehicleClass.replace("_", " ")}
             </Text>
             <Text className="font-bold text-2xl tracking-tight text-obsidian">
               Available jobs
@@ -176,7 +464,7 @@ export default function RiderRadarScreen() {
 
         {/* Online Toggle Card */}
         <View className="flex-row items-center justify-between p-4 rounded-2xl border border-surface-border bg-surface-subtle mb-6">
-          <View>
+          <View className="flex-1 pr-4">
             <Text className="font-semibold text-base text-obsidian">
               {isOnline ? "You're online" : "You're offline"}
             </Text>
@@ -199,60 +487,393 @@ export default function RiderRadarScreen() {
           <View className="rounded-2xl border border-surface-border bg-surface-subtle p-8 items-center">
             <Navigation size={20} color="#64748B" strokeWidth={1.8} />
             <Text className="font-semibold text-sm text-obsidian mt-3">
-              {isOnline ? "Waiting for nearby requests" : "Switch online for jobs"}
+              {isOnline
+                ? "Waiting for nearby requests"
+                : "Switch online for jobs"}
             </Text>
             <Text className="font-sans text-xs text-slate-secondary text-center mt-1 leading-5">
-              New delivery requests around your location will appear here instantly.
+              New delivery requests around your location will appear here
+              instantly.
             </Text>
           </View>
         ) : (
-          <View className="gap-3">
-            {requests.map((req) => (
-              <View
-                key={req.deliveryId}
-                className="p-4 rounded-2xl border border-surface-border bg-surface"
-              >
-                <View className="flex-row items-center justify-between mb-3">
-                  <Text className="font-medium text-xs text-slate-secondary">
-                    {req.trackingCode} · {req.distanceKm} km
-                  </Text>
-                  <Text className="font-bold text-xl text-obsidian">
-                    ₦{req.senderOfferFee.toLocaleString("en-NG")}
-                  </Text>
-                </View>
+          <View className="gap-4">
+            {requests.map((req) => {
+              const pending = pendingBids[req.deliveryId];
+              const isExpanded = expandedId === req.deliveryId;
+              const draftText =
+                offerDrafts[req.deliveryId] ??
+                String(Math.round(req.senderOfferFee));
+              const draftNum = Number(draftText);
+              const draftEta = etaDrafts[req.deliveryId] ?? DEFAULT_ETA;
+              const draftValid =
+                draftText.trim() !== "" &&
+                Number.isFinite(draftNum) &&
+                draftNum >= req.fairbandFloor &&
+                draftNum <= req.fairbandCeiling;
+              const draftDelta = draftValid
+                ? Math.round(draftNum - req.senderOfferFee)
+                : 0;
+              const increaseChips = buildIncreaseChips(
+                req.senderOfferFee,
+                req.fairbandCeiling
+              );
+              const canAdjust = req.fairbandCeiling > req.fairbandFloor;
 
-                <View className="gap-2 mb-4">
-                  <View className="flex-row items-center gap-2">
-                    <MapPin size={14} color="#059669" />
-                    <Text
-                      numberOfLines={1}
-                      className="font-medium text-sm text-obsidian flex-1"
-                    >
-                      {req.pickupAddress}
-                    </Text>
+              return (
+                <View
+                  key={req.deliveryId}
+                  className="p-4 rounded-2xl border border-surface-border bg-surface"
+                  style={styles.cardShadow}
+                >
+                  {/* Card Header */}
+                  <View className="flex-row items-start justify-between mb-3">
+                    <View className="flex-1 pr-3">
+                      <View className="flex-row items-center gap-2 flex-wrap">
+                        <Text className="font-medium text-xs text-slate-secondary">
+                          {req.trackingCode} · {req.distanceKm} km
+                        </Text>
+                        <View className="px-2 py-0.5 rounded-full bg-surface-subtle border border-surface-border">
+                          <Text className="font-semibold text-[10px] text-obsidian-soft">
+                            {req.deliveryMode === "SMART_BATCH"
+                              ? "BATCH"
+                              : "EXPRESS"}
+                          </Text>
+                        </View>
+                        {req.isPod ? (
+                          <View className="px-2 py-0.5 rounded-full bg-emerald-light">
+                            <Text className="font-semibold text-[10px] text-emerald-dark">
+                              POD
+                            </Text>
+                          </View>
+                        ) : null}
+                      </View>
+                      <Text className="font-sans text-[11px] text-slate-secondary mt-1">
+                        Fair limit: {formatNaira(req.fairbandFloor)} –{" "}
+                        {formatNaira(req.fairbandCeiling)}
+                      </Text>
+                    </View>
+                    <View className="items-end">
+                      <Text className="font-sans text-[10px] text-slate-secondary">
+                        Sender offer
+                      </Text>
+                      <Text className="font-bold text-xl text-obsidian">
+                        {formatNaira(req.senderOfferFee)}
+                      </Text>
+                    </View>
                   </View>
-                  <View className="flex-row items-center gap-2">
-                    <MapPin size={14} color="#0B0F19" />
-                    <Text
-                      numberOfLines={1}
-                      className="font-sans text-sm text-slate-secondary flex-1"
-                    >
-                      {req.dropoffAddress}
-                    </Text>
-                  </View>
-                </View>
 
-                <Button
-                  label="Accept offer"
-                  loading={biddingId === req.deliveryId}
-                  onPress={() => handleAcceptOffer(req)}
-                  className="h-12 rounded-xl"
-                />
-              </View>
-            ))}
+                  {/* Route */}
+                  <View className="gap-2 mb-4 py-2.5 px-3 rounded-xl bg-surface-subtle border border-surface-border">
+                    <View className="flex-row items-center gap-2">
+                      <MapPin size={14} color="#059669" />
+                      <Text
+                        numberOfLines={1}
+                        className="font-medium text-sm text-obsidian flex-1"
+                      >
+                        {req.pickupAddress}
+                      </Text>
+                    </View>
+                    <View className="flex-row items-center gap-2">
+                      <MapPin size={14} color="#0B0F19" />
+                      <Text
+                        numberOfLines={1}
+                        className="font-sans text-sm text-slate-secondary flex-1"
+                      >
+                        {req.dropoffAddress}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {/* Pending Offer Countdown State */}
+                  {pending && !pending.expired ? (
+                    <View className="p-3.5 rounded-xl bg-emerald-light/60 border border-emerald-brand/25">
+                      <View className="flex-row items-center justify-between mb-2">
+                        <Text className="font-semibold text-sm text-obsidian">
+                          Sent {formatNaira(pending.offeredFee)}
+                        </Text>
+                        <Text className="font-medium text-xs text-emerald-dark">
+                          ETA {pending.etaMinutes} min
+                        </Text>
+                      </View>
+                      <CountdownProgressBar
+                        expiresAtMs={pending.expiresAtMs}
+                        totalMs={pending.totalMs}
+                        onExpire={() => markBidExpired(req.deliveryId)}
+                      />
+                    </View>
+                  ) : pending && pending.expired ? (
+                    <View className="gap-2.5">
+                      <View className="flex-row items-center justify-between px-3 py-2.5 rounded-xl bg-surface-subtle border border-surface-border">
+                        <Text className="font-medium text-xs text-slate-secondary">
+                          Your {formatNaira(pending.offeredFee)} offer expired.
+                        </Text>
+                        <Pressable
+                          onPress={() => handleDismissRequest(req.deliveryId)}
+                          hitSlop={8}
+                        >
+                          <X size={15} color="#64748B" />
+                        </Pressable>
+                      </View>
+                      <Button
+                        label="Send new offer"
+                        onPress={() => {
+                          setPendingBids((prev) => {
+                            const next = { ...prev };
+                            delete next[req.deliveryId];
+                            return next;
+                          });
+                          setOfferDrafts((prev) => ({
+                            ...prev,
+                            [req.deliveryId]: String(pending.offeredFee),
+                          }));
+                          setEtaDrafts((prev) => ({
+                            ...prev,
+                            [req.deliveryId]: pending.etaMinutes,
+                          }));
+                          setExpandedId(req.deliveryId);
+                        }}
+                        className="h-11 rounded-xl"
+                      />
+                    </View>
+                  ) : (
+                    <>
+                      {/* Primary Action Row */}
+                      <View className="flex-row gap-2.5">
+                        <View className="flex-1">
+                          <Button
+                            label={`Accept ${formatNaira(req.senderOfferFee)}`}
+                            loading={biddingId === req.deliveryId && !isExpanded}
+                            disabled={biddingId === req.deliveryId}
+                            onPress={() =>
+                              handleSubmitBid(
+                                req,
+                                req.senderOfferFee,
+                                etaDrafts[req.deliveryId] ?? DEFAULT_ETA
+                              )
+                            }
+                            className="h-12 rounded-xl"
+                          />
+                        </View>
+                        {canAdjust ? (
+                          <Pressable
+                            onPress={() => handleToggleCounter(req)}
+                            disabled={biddingId === req.deliveryId}
+                            className={`h-12 px-4 rounded-xl border flex-row items-center justify-center gap-1.5 ${
+                              isExpanded
+                                ? "bg-obsidian border-obsidian"
+                                : "bg-surface-subtle border-surface-border"
+                            }`}
+                          >
+                            {isExpanded ? (
+                              <X size={15} color="#FFFFFF" />
+                            ) : (
+                              <SlidersHorizontal size={15} color="#0B0F19" />
+                            )}
+                            <Text
+                              className={`font-semibold text-sm ${
+                                isExpanded ? "text-white" : "text-obsidian"
+                              }`}
+                            >
+                              {isExpanded ? "Close" : "Counter"}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                      </View>
+
+                      {/* Expandable Counter-Offer Panel */}
+                      {isExpanded ? (
+                        <View className="mt-3 pt-3.5 border-t border-surface-border gap-3">
+                          {increaseChips.length > 0 ? (
+                            <View className="flex-row flex-wrap gap-2">
+                              {increaseChips.map((chip) => {
+                                const active =
+                                  Math.round(draftNum) === Math.round(chip.value);
+                                return (
+                                  <Pressable
+                                    key={chip.label}
+                                    onPress={() =>
+                                      setOfferDrafts((prev) => ({
+                                        ...prev,
+                                        [req.deliveryId]: String(
+                                          Math.round(chip.value)
+                                        ),
+                                      }))
+                                    }
+                                    className={`px-3 py-1.5 rounded-full border ${
+                                      active
+                                        ? "bg-emerald-brand border-emerald-brand"
+                                        : "bg-emerald-light border-emerald-brand/25"
+                                    }`}
+                                  >
+                                    <Text
+                                      className={`font-semibold text-xs ${
+                                        active
+                                          ? "text-white"
+                                          : "text-emerald-dark"
+                                      }`}
+                                    >
+                                      {chip.label}
+                                      {chip.label === "Max"
+                                        ? ` (${formatNaira(chip.value)})`
+                                        : ""}
+                                    </Text>
+                                  </Pressable>
+                                );
+                              })}
+                            </View>
+                          ) : (
+                            <Text className="font-sans text-xs text-slate-secondary">
+                              Sender offer is already at the max FairBand limit (
+                              {formatNaira(req.fairbandCeiling)}).
+                            </Text>
+                          )}
+
+                          {/* Stepper + Direct Naira Input */}
+                          <View className="flex-row items-center gap-2">
+                            <Pressable
+                              onPress={() => handleStepOffer(req, -50)}
+                              disabled={
+                                Number.isFinite(draftNum) &&
+                                draftNum <= req.fairbandFloor
+                              }
+                              className="w-11 h-11 rounded-xl border border-surface-border bg-surface-subtle items-center justify-center"
+                            >
+                              <Minus size={16} color="#0B0F19" />
+                            </Pressable>
+
+                            <View
+                              className={`flex-1 h-11 rounded-xl border px-3 flex-row items-center bg-surface ${
+                                draftValid
+                                  ? "border-surface-border"
+                                  : "border-red-500"
+                              }`}
+                            >
+                              <Text className="font-bold text-base text-slate-secondary mr-1">
+                                ₦
+                              </Text>
+                              <TextInput
+                                value={draftText}
+                                onChangeText={(val) =>
+                                  setOfferDrafts((prev) => ({
+                                    ...prev,
+                                    [req.deliveryId]: val.replace(/\D/g, ""),
+                                  }))
+                                }
+                                keyboardType="number-pad"
+                                className="flex-1 font-bold text-base text-obsidian p-0"
+                                placeholder={String(
+                                  Math.round(req.senderOfferFee)
+                                )}
+                                placeholderTextColor="#94A3B8"
+                              />
+                            </View>
+
+                            <Pressable
+                              onPress={() => handleStepOffer(req, 50)}
+                              disabled={
+                                Number.isFinite(draftNum) &&
+                                draftNum >= req.fairbandCeiling
+                              }
+                              className="w-11 h-11 rounded-xl border border-surface-border bg-surface-subtle items-center justify-center"
+                            >
+                              <Plus size={16} color="#0B0F19" />
+                            </Pressable>
+                          </View>
+
+                          {!draftValid ? (
+                            <Text className="font-medium text-xs text-red-600 -mt-1.5">
+                              Stay within {formatNaira(req.fairbandFloor)} –{" "}
+                              {formatNaira(req.fairbandCeiling)}
+                            </Text>
+                          ) : null}
+
+                          {/* ETA Selection */}
+                          <View className="flex-row items-center justify-between">
+                            <Text className="font-medium text-xs text-slate-secondary">
+                              Pickup ETA
+                            </Text>
+                            <View className="flex-row gap-1.5">
+                              {ETA_OPTIONS.map((mins) => {
+                                const active = draftEta === mins;
+                                return (
+                                  <Pressable
+                                    key={mins}
+                                    onPress={() =>
+                                      setEtaDrafts((prev) => ({
+                                        ...prev,
+                                        [req.deliveryId]: mins,
+                                      }))
+                                    }
+                                    className={`px-2.5 py-1 rounded-lg border ${
+                                      active
+                                        ? "bg-obsidian border-obsidian"
+                                        : "bg-surface-subtle border-surface-border"
+                                    }`}
+                                  >
+                                    <Text
+                                      className={`font-semibold text-xs ${
+                                        active
+                                          ? "text-white"
+                                          : "text-obsidian-soft"
+                                      }`}
+                                    >
+                                      {mins}m
+                                    </Text>
+                                  </Pressable>
+                                );
+                              })}
+                            </View>
+                          </View>
+
+                          <Button
+                            label={
+                              !draftValid
+                                ? "Enter valid offer"
+                                : draftDelta > 0
+                                  ? `Send counter · ${formatNaira(draftNum)} (+${formatNaira(draftDelta)})`
+                                  : draftDelta < 0
+                                    ? `Send offer · ${formatNaira(draftNum)} (−${formatNaira(Math.abs(draftDelta))})`
+                                    : `Accept ${formatNaira(draftNum)}`
+                            }
+                            loading={biddingId === req.deliveryId}
+                            disabled={!draftValid || biddingId === req.deliveryId}
+                            onPress={() =>
+                              handleSubmitBid(req, draftNum, draftEta)
+                            }
+                            className="h-12 rounded-xl"
+                          />
+                        </View>
+                      ) : null}
+                    </>
+                  )}
+                </View>
+              );
+            })}
           </View>
         )}
       </ScrollView>
     </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  cardShadow: {
+    elevation: 2,
+    shadowColor: "#0B0F19",
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  progressTrack: {
+    width: "100%",
+    height: 5,
+    borderRadius: 999,
+    backgroundColor: "#E2E8F0",
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    borderRadius: 999,
+  },
+});
