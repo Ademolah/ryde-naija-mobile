@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Image,
   Linking,
   Pressable,
@@ -28,6 +27,7 @@ import {
   RefreshCw,
 } from "lucide-react-native";
 import { api } from "@/lib/api";
+import { toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
 import { useAuthStore } from "@/store/auth.store";
@@ -97,7 +97,6 @@ function toCoord(lat: unknown, lng: unknown): Coordinate | undefined {
 function parseLocation(value: unknown): Coordinate | undefined {
   if (!value) return undefined;
 
-  // GeoJSON { type: "Point", coordinates: [lng, lat] } or { lat, lng }
   if (typeof value === "object") {
     const obj = value as {
       coordinates?: unknown;
@@ -115,7 +114,6 @@ function parseLocation(value: unknown): Coordinate | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
 
-  // Stringified GeoJSON
   if (trimmed.startsWith("{")) {
     try {
       return parseLocation(JSON.parse(trimmed));
@@ -124,7 +122,6 @@ function parseLocation(value: unknown): Coordinate | undefined {
     }
   }
 
-  // WKT: "POINT(lng lat)" or "SRID=4326;POINT(lng lat)"
   const wktMatch = trimmed.match(
     /POINT\s*(?:ZM|Z|M)?\s*\(\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/i
   );
@@ -132,7 +129,6 @@ function parseLocation(value: unknown): Coordinate | undefined {
     return toCoord(wktMatch[2], wktMatch[1]);
   }
 
-  // PostGIS EWKB / WKB hex string (default PostgREST serialization)
   if (
     /^[0-9a-fA-F]+$/.test(trimmed) &&
     trimmed.length >= 42 &&
@@ -215,10 +211,16 @@ function mapRowToDetails(
 
   if (__DEV__) {
     if (row.pickup_location && !pickup) {
-      console.warn("[ACTIVE_TRIP] could not parse pickup_location:", row.pickup_location);
+      console.warn(
+        "[ACTIVE_TRIP] could not parse pickup_location:",
+        row.pickup_location
+      );
     }
     if (row.dropoff_location && !dropoff) {
-      console.warn("[ACTIVE_TRIP] could not parse dropoff_location:", row.dropoff_location);
+      console.warn(
+        "[ACTIVE_TRIP] could not parse dropoff_location:",
+        row.dropoff_location
+      );
     }
   }
 
@@ -292,15 +294,13 @@ export default function ActiveTripScreen() {
       }
 
       try {
-        // Explicit safe columns (excludes pickup/dropoff PINs).
-        // Verify these column names match public.deliveries in Supabase Table Editor.
         const { data, error } = await supabase
-        .from("deliveries")
-        .select(
-          "id, status, city_code, vehicle_class_requested, tracking_code, pickup_address, dropoff_address, pickup_location, dropoff_location, recipient_name, recipient_phone"
-        )
-        .eq("id", deliveryId)
-        .maybeSingle();
+          .from("deliveries")
+          .select(
+            "id, status, city_code, vehicle_class_requested, tracking_code, pickup_address, dropoff_address, pickup_location, dropoff_location, recipient_name, recipient_phone"
+          )
+          .eq("id", deliveryId)
+          .maybeSingle();
 
         if (!mounted) return;
 
@@ -325,6 +325,10 @@ export default function ActiveTripScreen() {
             return;
           }
           if (details.status === "CANCELLED") {
+            toast.warning(
+              "Order cancelled",
+              "This delivery was cancelled by the sender."
+            );
             router.replace("/(rider)/radar");
             return;
           }
@@ -354,6 +358,44 @@ export default function ActiveTripScreen() {
       mounted = false;
     };
   }, [deliveryId, fallbackCity, fallbackVehicle, router]);
+
+  // Listen for sender cancellation before pickup
+  useEffect(() => {
+    if (!deliveryId) return;
+    let mounted = true;
+    let socketRef: Awaited<ReturnType<typeof getSocket>> | null = null;
+
+    const onCancelled = (payload: {
+      deliveryId: string;
+      trackingCode?: string;
+      reason?: string | null;
+    }) => {
+      if (!mounted || payload.deliveryId !== deliveryId) return;
+      toast.warning(
+        "Delivery cancelled",
+        payload.reason
+          ? `Sender cancelled: ${payload.reason}`
+          : "The sender cancelled this delivery."
+      );
+      router.replace("/(rider)/radar");
+    };
+
+    const attach = async () => {
+      const socket = await getSocket();
+      if (!mounted) return;
+      socketRef = socket;
+      socket.off("delivery:cancelled", onCancelled);
+      socket.on("delivery:cancelled", onCancelled);
+    };
+
+    void attach();
+    return () => {
+      mounted = false;
+      if (socketRef) {
+        socketRef.off("delivery:cancelled", onCancelled);
+      }
+    };
+  }, [deliveryId, router]);
 
   // Stream rider GPS to both the local dark map and the backend socket
   const cityCode = delivery?.cityCode ?? fallbackCity;
@@ -435,7 +477,7 @@ export default function ActiveTripScreen() {
         : null;
 
     if (!dest) {
-      Alert.alert(
+      toast.warning(
         "Destination unavailable",
         "No drop-off coordinates or address were found for this delivery."
       );
@@ -446,7 +488,7 @@ export default function ActiveTripScreen() {
     try {
       await Linking.openURL(url);
     } catch {
-      Alert.alert("Could not open maps", "Please open your maps app manually.");
+      toast.error("Could not open maps", "Please open your maps app manually.");
     }
   }, [delivery?.dropoff, delivery?.dropoffAddress]);
 
@@ -454,22 +496,22 @@ export default function ActiveTripScreen() {
     const raw = delivery?.recipientPhone ?? "";
     const cleaned = raw.replace(/[^\d+]/g, "");
     if (!cleaned) {
-      Alert.alert("Phone unavailable", "No recipient phone number on file.");
+      toast.warning("Phone unavailable", "No recipient phone number on file.");
       return;
     }
     try {
       await Linking.openURL(`tel:${cleaned}`);
     } catch {
-      Alert.alert("Could not place call", raw);
+      toast.error("Could not place call", raw);
     }
   }, [delivery?.recipientPhone]);
 
   const handleCapturePhoto = async () => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== "granted") {
-      Alert.alert(
-        "Camera permission required",
-        "Allow camera access to take a proof-of-delivery photo."
+      toast.warning(
+        "Camera access required",
+        "Allow camera permission to take a proof-of-delivery photo."
       );
       return;
     }
@@ -540,7 +582,7 @@ export default function ActiveTripScreen() {
       if (__DEV__) {
         console.error("[UPLOAD] delivery-proofs error:", err);
       }
-      Alert.alert(
+      toast.error(
         "Upload failed",
         extractErrorMessage(err, "Could not upload photo.")
       );
@@ -551,14 +593,14 @@ export default function ActiveTripScreen() {
 
   const handleConfirm = async () => {
     if (pin.trim().length !== 4) {
-      Alert.alert("Invalid PIN", "Enter the 4-digit code.");
+      toast.warning("Invalid PIN", "Enter the 4-digit code.");
       return;
     }
 
     if (!photoUrl) {
-      Alert.alert(
+      toast.warning(
         "Photo proof required",
-        "Please take a clear photo of the package before continuing."
+        "Take a clear photo of the package before continuing."
       );
       return;
     }
@@ -598,6 +640,10 @@ export default function ActiveTripScreen() {
         setPhotoUri(null);
         setPhotoUrl(null);
         setStage("in_transit");
+        toast.success(
+          "Pickup confirmed",
+          "Follow the route to the drop-off point."
+        );
       } else {
         await api.post(
           `/dispatch/deliveries/${deliveryId}/dropoff`,
@@ -611,14 +657,14 @@ export default function ActiveTripScreen() {
             },
           }
         );
-        Alert.alert(
+        toast.success(
           "Delivery complete",
           "Your earnings have been added to your wallet."
         );
         router.replace("/(rider)/earnings");
       }
     } catch (err: unknown) {
-      Alert.alert(
+      toast.error(
         "Verification failed",
         extractErrorMessage(err, "Could not verify PIN.")
       );

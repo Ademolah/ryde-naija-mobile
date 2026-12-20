@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert,
   Animated,
   Easing,
   Pressable,
@@ -14,6 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, Clock, Star } from "lucide-react-native";
 import { api } from "@/lib/api";
+import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
 // Adjust this path if LiveMap lives in a subfolder (e.g. "@/components/map/LiveMap")
@@ -51,6 +51,13 @@ interface DeliverySummary {
 }
 
 const FALLBACK_BID_TTL_MS = 15_000;
+
+const CANCEL_REASONS: string[] = [
+  "Changed my mind",
+  "Wrong pickup address",
+  "Wait time too long",
+  "Found another rider",
+];
 
 function extractErrorMessage(err: unknown, fallback: string): string {
   const axiosData = (
@@ -380,6 +387,7 @@ export default function BiddingScreen() {
   const [bids, setBids] = useState<ActiveBid[]>([]);
   const [hadExpiredBid, setHadExpiredBid] = useState(false);
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(290);
 
   // Hydrate delivery route & sender offer from Supabase using verified column names
@@ -406,9 +414,13 @@ export default function BiddingScreen() {
 
       const status = String(data.status ?? "FAIRBAND_OPEN");
       if (
-        ["ASSIGNED", "RIDER_AT_PICKUP", "PICKED_UP", "IN_TRANSIT", "RIDER_AT_DROPOFF"].includes(
-          status
-        )
+        [
+          "ASSIGNED",
+          "RIDER_AT_PICKUP",
+          "PICKED_UP",
+          "IN_TRANSIT",
+          "RIDER_AT_DROPOFF",
+        ].includes(status)
       ) {
         router.replace({
           pathname: "/(sender)/track/[id]",
@@ -420,7 +432,16 @@ export default function BiddingScreen() {
         return;
       }
 
-      if (status === "DELIVERED" || status === "CANCELLED") {
+      if (status === "CANCELLED") {
+        toast.warning(
+          "Request cancelled",
+          "This delivery request is already closed."
+        );
+        router.replace("/(sender)/home");
+        return;
+      }
+
+      if (status === "DELIVERED") {
         router.replace("/(sender)/home");
         return;
       }
@@ -532,7 +553,7 @@ export default function BiddingScreen() {
   }, []);
 
   const handleAccept = async (bidId: string) => {
-    if (!deliveryId) return;
+    if (!deliveryId || cancelling) return;
     setAcceptingId(bidId);
     try {
       const res = await api.post(
@@ -545,7 +566,7 @@ export default function BiddingScreen() {
         }
       );
       const accepted = res.data.data;
-      Alert.alert("Rider assigned", "Your rider is on the way to pickup.");
+      toast.success("Rider assigned", "Your rider is on the way to pickup.");
       router.replace({
         pathname: "/(sender)/track/[id]",
         params: {
@@ -556,12 +577,48 @@ export default function BiddingScreen() {
         },
       });
     } catch (err: unknown) {
-      Alert.alert(
+      toast.error(
         "Offer unavailable",
         extractErrorMessage(err, "Could not accept this offer.")
       );
     } finally {
       setAcceptingId(null);
+    }
+  };
+
+  const handleCancelRequest = async () => {
+    if (!deliveryId || acceptingId !== null || cancelling) return;
+    const result = await confirmAction({
+      title: "Cancel this request?",
+      message:
+        "We'll stop broadcasting this order and notify any riders who sent an offer.",
+      confirmLabel: "Cancel request",
+      cancelLabel: "Keep searching",
+      tone: "danger",
+      choices: CANCEL_REASONS,
+    });
+    if (!result.confirmed) return;
+
+    setCancelling(true);
+    try {
+      await api.post(
+        `/dispatch/deliveries/${deliveryId}/cancel`,
+        { reason: result.choice },
+        {
+          headers: {
+            "Idempotency-Key": `cancel-${deliveryId}-${Date.now()}`,
+          },
+        }
+      );
+      toast.info("Request cancelled", "Your delivery request has been closed.");
+      router.replace("/(sender)/home");
+    } catch (err: unknown) {
+      toast.error(
+        "Could not cancel",
+        extractErrorMessage(err, "Could not cancel request.")
+      );
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -696,102 +753,115 @@ export default function BiddingScreen() {
 
         {/* Incoming Offers List */}
         {bids.length > 0 ? (
-          <ScrollView
-            showsVerticalScrollIndicator={false}
-            style={{ maxHeight: 270 }}
-            contentContainerStyle={{ gap: 10, paddingBottom: 4 }}
-          >
-            {bids.map((bid) => {
-              const baseOffer =
-                delivery?.senderOfferFee ?? bid.senderOfferFee ?? undefined;
-              const delta =
-                baseOffer !== undefined
-                  ? Math.round(bid.offeredFee - baseOffer)
-                  : 0;
-              const isCounterHigher = baseOffer !== undefined && delta > 0;
-              const isCounterLower = baseOffer !== undefined && delta < 0;
-              const isMatch = baseOffer !== undefined && delta === 0;
+          <View className="gap-2.5">
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              style={{ maxHeight: 270 }}
+              contentContainerStyle={{ gap: 10, paddingBottom: 4 }}
+            >
+              {bids.map((bid) => {
+                const baseOffer =
+                  delivery?.senderOfferFee ?? bid.senderOfferFee ?? undefined;
+                const delta =
+                  baseOffer !== undefined
+                    ? Math.round(bid.offeredFee - baseOffer)
+                    : 0;
+                const isCounterHigher = baseOffer !== undefined && delta > 0;
+                const isCounterLower = baseOffer !== undefined && delta < 0;
+                const isMatch = baseOffer !== undefined && delta === 0;
 
-              return (
-                <View
-                  key={bid.bidId}
-                  className="p-3.5 rounded-2xl border border-surface-border bg-surface"
-                  style={styles.offerCardShadow}
-                >
-                  <View className="flex-row items-center justify-between mb-2.5">
-                    <View className="flex-row items-center gap-3 flex-1 pr-2">
-                      <View className="w-10 h-10 rounded-full bg-obsidian items-center justify-center">
-                        <Text className="font-bold text-xs text-white">
-                          {getInitials(bid.riderName)}
-                        </Text>
-                      </View>
-                      <View className="flex-1">
-                        <Text
-                          numberOfLines={1}
-                          className="font-semibold text-sm text-obsidian"
-                        >
-                          {bid.riderName}
-                        </Text>
-                        <View className="flex-row items-center gap-1 mt-0.5">
-                          <Star size={11} color="#0B0F19" fill="#0B0F19" />
-                          <Text className="font-medium text-xs text-slate-secondary">
-                            {bid.riderRating.toFixed(1)} · {bid.etaMinutes} min
-                            away
+                return (
+                  <View
+                    key={bid.bidId}
+                    className="p-3.5 rounded-2xl border border-surface-border bg-surface"
+                    style={styles.offerCardShadow}
+                  >
+                    <View className="flex-row items-center justify-between mb-2.5">
+                      <View className="flex-row items-center gap-3 flex-1 pr-2">
+                        <View className="w-10 h-10 rounded-full bg-obsidian items-center justify-center">
+                          <Text className="font-bold text-xs text-white">
+                            {getInitials(bid.riderName)}
                           </Text>
                         </View>
+                        <View className="flex-1">
+                          <Text
+                            numberOfLines={1}
+                            className="font-semibold text-sm text-obsidian"
+                          >
+                            {bid.riderName}
+                          </Text>
+                          <View className="flex-row items-center gap-1 mt-0.5">
+                            <Star size={11} color="#0B0F19" fill="#0B0F19" />
+                            <Text className="font-medium text-xs text-slate-secondary">
+                              {bid.riderRating.toFixed(1)} · {bid.etaMinutes}{" "}
+                              min away
+                            </Text>
+                          </View>
+                        </View>
+                      </View>
+
+                      <View className="items-end">
+                        <Text className="font-bold text-lg text-obsidian">
+                          {formatNaira(bid.offeredFee)}
+                        </Text>
+                        {isMatch ? (
+                          <View className="px-2 py-0.5 rounded-full bg-emerald-light">
+                            <Text className="font-semibold text-[10px] text-emerald-dark">
+                              Matches offer
+                            </Text>
+                          </View>
+                        ) : isCounterHigher ? (
+                          <View className="px-2 py-0.5 rounded-full bg-amber-100">
+                            <Text className="font-semibold text-[10px] text-amber-800">
+                              +{formatNaira(delta)} counter
+                            </Text>
+                          </View>
+                        ) : isCounterLower ? (
+                          <View className="px-2 py-0.5 rounded-full bg-emerald-light">
+                            <Text className="font-semibold text-[10px] text-emerald-dark">
+                              −{formatNaira(Math.abs(delta))} lower
+                            </Text>
+                          </View>
+                        ) : null}
                       </View>
                     </View>
 
-                    <View className="items-end">
-                      <Text className="font-bold text-lg text-obsidian">
-                        {formatNaira(bid.offeredFee)}
-                      </Text>
-                      {isMatch ? (
-                        <View className="px-2 py-0.5 rounded-full bg-emerald-light">
-                          <Text className="font-semibold text-[10px] text-emerald-dark">
-                            Matches offer
-                          </Text>
-                        </View>
-                      ) : isCounterHigher ? (
-                        <View className="px-2 py-0.5 rounded-full bg-amber-100">
-                          <Text className="font-semibold text-[10px] text-amber-800">
-                            +{formatNaira(delta)} counter
-                          </Text>
-                        </View>
-                      ) : isCounterLower ? (
-                        <View className="px-2 py-0.5 rounded-full bg-emerald-light">
-                          <Text className="font-semibold text-[10px] text-emerald-dark">
-                            −{formatNaira(Math.abs(delta))} lower
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
+                    <OfferCountdownBar
+                      expiresAtMs={bid.expiresAtMs}
+                      totalMs={bid.totalMs}
+                      onExpire={() => handleExpireBid(bid.bidId)}
+                    />
+
+                    <Button
+                      label={`Accept ${formatNaira(bid.offeredFee)}`}
+                      loading={acceptingId === bid.bidId}
+                      disabled={acceptingId !== null || cancelling}
+                      onPress={() => handleAccept(bid.bidId)}
+                      className="h-11 rounded-xl"
+                    />
                   </View>
+                );
+              })}
+            </ScrollView>
 
-                  <OfferCountdownBar
-                    expiresAtMs={bid.expiresAtMs}
-                    totalMs={bid.totalMs}
-                    onExpire={() => handleExpireBid(bid.bidId)}
-                  />
-
-                  <Button
-                    label={`Accept ${formatNaira(bid.offeredFee)}`}
-                    loading={acceptingId === bid.bidId}
-                    disabled={acceptingId !== null}
-                    onPress={() => handleAccept(bid.bidId)}
-                    className="h-11 rounded-xl"
-                  />
-                </View>
-              );
-            })}
-          </ScrollView>
+            <Pressable
+              disabled={cancelling || acceptingId !== null}
+              onPress={handleCancelRequest}
+              className="py-2 items-center justify-center"
+            >
+              <Text className="font-semibold text-xs text-red-600">
+                {cancelling ? "Cancelling..." : "Cancel request"}
+              </Text>
+            </Pressable>
+          </View>
         ) : (
           <Pressable
-            onPress={() => router.replace("/(sender)/home")}
-            className="h-12 rounded-xl border border-surface-border bg-surface-subtle items-center justify-center"
+            disabled={cancelling || acceptingId !== null}
+            onPress={handleCancelRequest}
+            className="h-12 rounded-xl border border-red-200 bg-red-50 items-center justify-center"
           >
-            <Text className="font-semibold text-sm text-obsidian">
-              Back to home
+            <Text className="font-semibold text-sm text-red-600">
+              {cancelling ? "Cancelling..." : "Cancel request"}
             </Text>
           </Pressable>
         )}

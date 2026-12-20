@@ -1,12 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
-import { Dimensions, Pressable, Share, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Pressable,
+  Share,
+  StatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { ArrowLeft, Clock, Navigation, Share2, ShieldCheck } from "lucide-react-native";
+import {
+  ArrowLeft,
+  Clock,
+  Navigation,
+  Share2,
+  ShieldCheck,
+} from "lucide-react-native";
+import { api } from "@/lib/api";
+import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
+import { supabase } from "@/lib/supabase";
 import { LiveMap, type Coordinate } from "@/components/LiveMap";
-
-const { height: SCREEN_HEIGHT } = Dimensions.get("window");
 
 const STATUS_LABELS: Record<string, string> = {
   ASSIGNED: "Rider heading to pickup",
@@ -15,7 +29,109 @@ const STATUS_LABELS: Record<string, string> = {
   IN_TRANSIT: "On the way to drop-off",
   RIDER_AT_DROPOFF: "Rider arrived at destination",
   DELIVERED: "Delivered safely",
+  CANCELLED: "Delivery cancelled",
 };
+
+const CANCEL_REASONS = [
+  "Changed my mind",
+  "Wrong pickup address",
+  "Rider taking too long",
+  "Found another rider",
+];
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  const axiosData = (
+    err as {
+      response?: {
+        data?: { message?: string; error?: { message?: string } };
+      };
+    }
+  )?.response?.data;
+  if (axiosData?.message) return axiosData.message;
+  if (axiosData?.error?.message) return axiosData.error.message;
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
+}
+
+function toCoord(lat: unknown, lng: unknown): Coordinate | undefined {
+  const parseNum = (v: unknown): number => {
+    if (typeof v === "number") return v;
+    if (typeof v === "string" && v.trim() !== "") return Number(v);
+    return NaN;
+  };
+  const latNum = parseNum(lat);
+  const lngNum = parseNum(lng);
+  if (
+    !Number.isFinite(latNum) ||
+    !Number.isFinite(lngNum) ||
+    Math.abs(latNum) > 90 ||
+    Math.abs(lngNum) > 180
+  ) {
+    return undefined;
+  }
+  return { lat: latNum, lng: lngNum };
+}
+
+function parseLocation(value: unknown): Coordinate | undefined {
+  if (!value) return undefined;
+  if (typeof value === "object") {
+    const obj = value as {
+      coordinates?: unknown;
+      lat?: unknown;
+      lng?: unknown;
+      latitude?: unknown;
+      longitude?: unknown;
+    };
+    if (Array.isArray(obj.coordinates) && obj.coordinates.length >= 2) {
+      return toCoord(obj.coordinates[1], obj.coordinates[0]);
+    }
+    return toCoord(obj.lat ?? obj.latitude, obj.lng ?? obj.longitude);
+  }
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.startsWith("{")) {
+    try {
+      return parseLocation(JSON.parse(trimmed));
+    } catch {
+      return undefined;
+    }
+  }
+  const wktMatch = trimmed.match(
+    /POINT\s*(?:ZM|Z|M)?\s*\(\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)\s+([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/i
+  );
+  if (wktMatch) {
+    return toCoord(wktMatch[2], wktMatch[1]);
+  }
+  if (
+    /^[0-9a-fA-F]+$/.test(trimmed) &&
+    trimmed.length >= 42 &&
+    trimmed.length % 2 === 0
+  ) {
+    const bytes = new Uint8Array(trimmed.length / 2);
+    for (let i = 0; i < trimmed.length; i += 2) {
+      bytes[i / 2] = parseInt(trimmed.slice(i, i + 2), 16);
+    }
+    const view = new DataView(bytes.buffer);
+    const endian = bytes[0];
+    if (endian !== 0 && endian !== 1) return undefined;
+    const littleEndian = endian === 1;
+    const geomType = view.getUint32(1, littleEndian);
+    const baseType = geomType & 0x1fffffff;
+    const isPoint =
+      baseType === 1 ||
+      baseType === 1001 ||
+      baseType === 2001 ||
+      baseType === 3001;
+    if (!isPoint) return undefined;
+    const hasSrid = (geomType & 0x20000000) !== 0;
+    const offset = hasSrid ? 9 : 5;
+    if (bytes.length < offset + 16) return undefined;
+    const lng = view.getFloat64(offset, littleEndian);
+    const lat = view.getFloat64(offset + 8, littleEndian);
+    return toCoord(lat, lng);
+  }
+  return undefined;
+}
 
 function haversineKm(a: Coordinate, b: Coordinate): number {
   const R = 6371;
@@ -31,142 +147,288 @@ function haversineKm(a: Coordinate, b: Coordinate): number {
 }
 
 function estimateEtaMinutes(distanceKm: number): number {
-  // Assumes ~22 km/h average urban courier speed with a 2-minute floor
   if (distanceKm <= 0.15) return 1;
   return Math.max(2, Math.round((distanceKm / 22) * 60));
 }
 
 export default function LiveTrackingScreen() {
   const router = useRouter();
-  const { id, trackingCode, pickupPin } = useLocalSearchParams<{
-    id: string;
-    trackingCode?: string;
-    pickupPin?: string;
-  }>();
+  const insets = useSafeAreaInsets();
+  const { id, trackingCode: paramTrackingCode, pickupPin: paramPickupPin } =
+    useLocalSearchParams<{
+      id: string | string[];
+      trackingCode?: string | string[];
+      pickupPin?: string | string[];
+    }>();
+
+  const deliveryId = Array.isArray(id) ? id[0] : id;
+  const trackingParam = Array.isArray(paramTrackingCode)
+    ? paramTrackingCode[0]
+    : paramTrackingCode;
+  const pinParam = Array.isArray(paramPickupPin)
+    ? paramPickupPin[0]
+    : paramPickupPin;
+
+  const fallbackPickup: Coordinate = useMemo(
+    () => ({ lat: 6.4474, lng: 3.4723 }),
+    []
+  );
+  const fallbackDropoff: Coordinate = useMemo(
+    () => ({ lat: 6.5244, lng: 3.3792 }),
+    []
+  );
 
   const [status, setStatus] = useState("ASSIGNED");
+  const statusRef = useRef("ASSIGNED");
+  const [trackingCode, setTrackingCode] = useState<string | undefined>(
+    trackingParam
+  );
+  const [pickupPin, setPickupPin] = useState<string | undefined>(pinParam);
+  const [pickup, setPickup] = useState<Coordinate>(fallbackPickup);
+  const [dropoff, setDropoff] = useState<Coordinate>(fallbackDropoff);
   const [riderLocation, setRiderLocation] = useState<Coordinate | null>({
     lat: 6.458,
     lng: 3.455,
   });
   const [heading, setHeading] = useState<number | undefined>(undefined);
+  const [cancelling, setCancelling] = useState(false);
+  const [sheetHeight, setSheetHeight] = useState(210);
 
-  // Matches the Lagos coordinates used in create-delivery.tsx
-  const pickup: Coordinate = useMemo(() => ({ lat: 6.4474, lng: 3.4723 }), []);
-  const dropoff: Coordinate = useMemo(() => ({ lat: 6.5244, lng: 3.3792 }), []);
+  // Hydrate actual PostGIS route + status from Supabase
+  useEffect(() => {
+    if (!deliveryId) return;
+    let mounted = true;
+
+    const load = async () => {
+      const { data, error } = await supabase
+        .from("deliveries")
+        .select(
+          "status, tracking_code, pickup_pin, pickup_location, dropoff_location"
+        )
+        .eq("id", deliveryId)
+        .maybeSingle();
+
+      if (!mounted || error || !data) return;
+
+      if (data.status) {
+        const nextStatus = String(data.status);
+        statusRef.current = nextStatus;
+        setStatus(nextStatus);
+      }
+      if (data.tracking_code) setTrackingCode(String(data.tracking_code));
+      if (data.pickup_pin) setPickupPin(String(data.pickup_pin));
+      const p = parseLocation(data.pickup_location);
+      const d = parseLocation(data.dropoff_location);
+      if (p) setPickup(p);
+      if (d) setDropoff(d);
+    };
+
+    void load();
+    return () => {
+      mounted = false;
+    };
+  }, [deliveryId]);
 
   useEffect(() => {
+    if (!deliveryId) return;
     let active = true;
+    let socketRef: Awaited<ReturnType<typeof getSocket>> | null = null;
+
+    const onTelemetry = (payload: {
+      deliveryId: string;
+      lat: number;
+      lng: number;
+      heading?: number;
+    }) => {
+      if (!active || payload.deliveryId !== deliveryId) return;
+      setRiderLocation({ lat: payload.lat, lng: payload.lng });
+      if (typeof payload.heading === "number") {
+        setHeading(payload.heading);
+      }
+    };
+
+    const onStatusChanged = (payload: {
+      deliveryId: string;
+      status: string;
+    }) => {
+      if (!active || payload.deliveryId !== deliveryId) return;
+      const prevStatus = statusRef.current;
+      statusRef.current = payload.status;
+      setStatus(payload.status);
+
+      if (payload.status !== prevStatus) {
+        const label = STATUS_LABELS[payload.status];
+        if (payload.status === "DELIVERED") {
+          toast.success("Package delivered", "Your order arrived safely.");
+        } else if (payload.status === "CANCELLED") {
+          toast.warning("Delivery cancelled", "This order is now closed.");
+        } else if (label) {
+          toast.info("Delivery update", label);
+        }
+      }
+    };
 
     const connect = async () => {
       const socket = await getSocket();
-      socket.emit("delivery:room:join", id);
+      if (!active) return;
+      socketRef = socket;
 
-      socket.off("delivery:courier_telemetry");
-      socket.on(
-        "delivery:courier_telemetry",
-        (payload: {
-          deliveryId: string;
-          lat: number;
-          lng: number;
-          heading?: number;
-        }) => {
-          if (!active || payload.deliveryId !== id) return;
-          setRiderLocation({ lat: payload.lat, lng: payload.lng });
-          if (typeof payload.heading === "number") {
-            setHeading(payload.heading);
-          }
-        }
-      );
-
-      socket.off("delivery:status_changed");
-      socket.on(
-        "delivery:status_changed",
-        (payload: { deliveryId: string; status: string }) => {
-          if (!active || payload.deliveryId !== id) return;
-          setStatus(payload.status);
-        }
-      );
+      socket.emit("delivery:room:join", deliveryId);
+      socket.off("delivery:courier_telemetry", onTelemetry);
+      socket.on("delivery:courier_telemetry", onTelemetry);
+      socket.off("delivery:status_changed", onStatusChanged);
+      socket.on("delivery:status_changed", onStatusChanged);
     };
 
     void connect();
     return () => {
       active = false;
+      if (socketRef) {
+        socketRef.off("delivery:courier_telemetry", onTelemetry);
+        socketRef.off("delivery:status_changed", onStatusChanged);
+      }
     };
-  }, [id]);
+  }, [deliveryId]);
 
   const isHeadingToPickup =
     status === "ASSIGNED" || status === "RIDER_AT_PICKUP";
   const target = isHeadingToPickup ? pickup : dropoff;
 
   const distanceKm = riderLocation ? haversineKm(riderLocation, target) : null;
-  const etaMinutes = distanceKm !== null ? estimateEtaMinutes(distanceKm) : null;
+  const etaMinutes =
+    distanceKm !== null ? estimateEtaMinutes(distanceKm) : null;
 
   const handleShare = async () => {
-    await Share.share({
-      message: `Track my Rydenaija delivery (${trackingCode ?? id}) live in the app.`,
+    try {
+      await Share.share({
+        message: `Track my Rydenaija delivery (${trackingCode ?? deliveryId}) live in the app.`,
+      });
+    } catch {
+      toast.error("Could not share", "Try again in a moment.");
+    }
+  };
+
+  const handleCancel = async () => {
+    if (!deliveryId) return;
+    const result = await confirmAction({
+      title: "Cancel this delivery?",
+      message:
+        "Your assigned rider will be notified immediately. Cancellation is only allowed before pickup.",
+      confirmLabel: "Cancel delivery",
+      cancelLabel: "Keep delivery",
+      tone: "danger",
+      choices: CANCEL_REASONS,
     });
+    if (!result.confirmed) return;
+
+    setCancelling(true);
+    try {
+      await api.post(
+        `/dispatch/deliveries/${deliveryId}/cancel`,
+        { reason: result.choice },
+        {
+          headers: {
+            "Idempotency-Key": `cancel-${deliveryId}-${Date.now()}`,
+          },
+        }
+      );
+      toast.info("Delivery cancelled", "We notified your assigned rider.");
+      router.replace("/(sender)/home");
+    } catch (err: unknown) {
+      toast.error(
+        "Could not cancel",
+        extractErrorMessage(err, "Cancellation failed.")
+      );
+    } finally {
+      setCancelling(false);
+    }
   };
 
   return (
     <View className="flex-1 bg-surface">
+      <StatusBar barStyle="dark-content" />
+
       {/* Full-bleed Map Hero */}
-      <View style={{ flex: 1 }}>
-        <LiveMap
-          pickup={pickup}
-          dropoff={dropoff}
-          riderLocation={riderLocation}
-          height={Math.round(SCREEN_HEIGHT * 0.72)}
-        />
+      <LiveMap
+        theme="light"
+        fullBleed
+        activeLeg={isHeadingToPickup ? "pickup" : "dropoff"}
+        pickup={pickup}
+        dropoff={dropoff}
+        riderLocation={riderLocation}
+        riderHeading={heading}
+        edgeTopInset={insets.top + 64}
+        edgeBottomInset={sheetHeight}
+        showRecenter
+      />
 
-        {/* Floating Top Controls */}
-        <SafeAreaView
-          edges={["top"]}
-          className="absolute top-0 left-0 right-0 flex-row items-center justify-between px-5 pt-2"
+      {/* Floating Top Controls */}
+      <View
+        style={[
+          styles.topHud,
+          { top: Math.max(insets.top, 14) + 6 },
+        ]}
+      >
+        <Pressable
+          onPress={() => router.replace("/(sender)/home")}
+          className="w-11 h-11 rounded-full bg-surface border border-surface-border items-center justify-center"
+          style={styles.hudShadow}
         >
-          <Pressable
-            onPress={() => router.replace("/(sender)/home")}
-            className="w-11 h-11 rounded-full bg-surface border border-surface-border items-center justify-center shadow-sm"
-          >
-            <ArrowLeft size={19} color="#0B0F19" strokeWidth={2.2} />
-          </Pressable>
+          <ArrowLeft size={19} color="#0B0F19" strokeWidth={2.2} />
+        </Pressable>
 
-          {etaMinutes !== null && status !== "DELIVERED" ? (
-            <View className="flex-row items-center gap-2 px-4 h-11 rounded-full bg-obsidian shadow-sm">
-              <Clock size={14} color="#FFFFFF" strokeWidth={2.2} />
-              <Text className="font-bold text-sm text-surface">
-                {etaMinutes} min away
-              </Text>
-            </View>
-          ) : null}
-
-          <Pressable
-            onPress={handleShare}
-            className="w-11 h-11 rounded-full bg-surface border border-surface-border items-center justify-center shadow-sm"
+        {etaMinutes !== null &&
+        status !== "DELIVERED" &&
+        status !== "CANCELLED" ? (
+          <View
+            className="flex-row items-center gap-2 px-4 h-11 rounded-full bg-obsidian"
+            style={styles.hudShadow}
           >
-            <Share2 size={17} color="#0B0F19" strokeWidth={2.2} />
-          </Pressable>
-        </SafeAreaView>
+            <Clock size={14} color="#FFFFFF" strokeWidth={2.2} />
+            <Text className="font-bold text-sm text-surface">
+              {etaMinutes} min away
+            </Text>
+          </View>
+        ) : (
+          <View />
+        )}
+
+        <Pressable
+          onPress={handleShare}
+          className="w-11 h-11 rounded-full bg-surface border border-surface-border items-center justify-center"
+          style={styles.hudShadow}
+        >
+          <Share2 size={17} color="#0B0F19" strokeWidth={2.2} />
+        </Pressable>
       </View>
 
-      {/* Compact Bolt-style Bottom Sheet */}
-      <SafeAreaView
-        edges={["bottom"]}
-        className="bg-surface rounded-t-3xl border-t border-surface-border px-6 pt-5 pb-4 -mt-6"
+      {/* Bottom Sheet */}
+      <View
+        onLayout={(e) => {
+          const measured = Math.round(e.nativeEvent.layout.height);
+          if (measured > 0 && Math.abs(measured - sheetHeight) > 4) {
+            setSheetHeight(measured);
+          }
+        }}
+        style={[
+          styles.bottomSheet,
+          { paddingBottom: Math.max(insets.bottom, 16) + 8 },
+        ]}
       >
-        {/* Drag Handle */}
         <View className="w-10 h-1 rounded-full bg-surface-border self-center mb-4" />
 
-        {/* Status + Distance Row */}
         <View className="flex-row items-center justify-between mb-1">
           <Text className="font-medium text-xs uppercase tracking-wider text-slate-secondary">
             {trackingCode ? `Order ${trackingCode}` : "Live dispatch"}
           </Text>
-          {distanceKm !== null && status !== "DELIVERED" ? (
+          {distanceKm !== null &&
+          status !== "DELIVERED" &&
+          status !== "CANCELLED" ? (
             <View className="flex-row items-center gap-1">
               <Navigation size={12} color="#059669" strokeWidth={2.2} />
               <Text className="font-semibold text-xs text-emerald-brand">
-                {distanceKm.toFixed(1)} km {typeof heading === "number" ? "· Live GPS" : ""}
+                {distanceKm.toFixed(1)} km
+                {typeof heading === "number" ? " · Live GPS" : ""}
               </Text>
             </View>
           ) : null}
@@ -176,8 +438,7 @@ export default function LiveTrackingScreen() {
           {STATUS_LABELS[status] ?? "In progress"}
         </Text>
 
-        {/* Pickup PIN Bar */}
-        {pickupPin ? (
+        {pickupPin && isHeadingToPickup ? (
           <View className="mt-4 pt-4 border-t border-surface-border flex-row items-center justify-between">
             <View className="flex-row items-center gap-2">
               <ShieldCheck size={17} color="#059669" />
@@ -197,7 +458,55 @@ export default function LiveTrackingScreen() {
             </View>
           </View>
         ) : null}
-      </SafeAreaView>
+
+        {status === "ASSIGNED" ? (
+          <Pressable
+            disabled={cancelling}
+            onPress={handleCancel}
+            className="mt-4 h-11 rounded-xl border border-red-200 bg-red-50 items-center justify-center"
+          >
+            <Text className="font-semibold text-sm text-red-600">
+              {cancelling ? "Cancelling..." : "Cancel delivery"}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  topHud: {
+    position: "absolute",
+    left: 20,
+    right: 20,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  hudShadow: {
+    elevation: 5,
+    shadowColor: "#0B0F19",
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  bottomSheet: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    borderTopWidth: 1,
+    borderColor: "#E2E8F0",
+    paddingHorizontal: 24,
+    paddingTop: 12,
+    elevation: 18,
+    shadowColor: "#0B0F19",
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: -4 },
+  },
+});

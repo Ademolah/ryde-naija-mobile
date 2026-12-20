@@ -10,6 +10,7 @@ import {
   PlusJakartaSans_700Bold,
 } from "@expo-google-fonts/plus-jakarta-sans";
 import * as SplashScreen from "expo-splash-screen";
+import { FeedbackHost } from "@/components/ui/FeedbackHost";
 
 SplashScreen.preventAutoHideAsync();
 

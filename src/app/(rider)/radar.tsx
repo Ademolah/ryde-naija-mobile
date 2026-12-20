@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Alert,
   Animated,
   Easing,
   Pressable,
@@ -26,6 +25,7 @@ import {
   X,
 } from "lucide-react-native";
 import { api } from "@/lib/api";
+import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { useAuthStore } from "@/store/auth.store";
 import { Button } from "@/components/ui/Button";
@@ -176,11 +176,10 @@ function CountdownProgressBar({
       <View className="flex-row items-center justify-between mb-1.5">
         <View className="flex-row items-center gap-1">
           <Clock size={12} color={barColor} strokeWidth={2.2} />
-          <Text
-            style={{ color: barColor }}
-            className="font-semibold text-xs"
-          >
-            {secondsLeft > 0 ? `Waiting for sender · ${secondsLeft}s` : "Offer expired"}
+          <Text style={{ color: barColor }} className="font-semibold text-xs">
+            {secondsLeft > 0
+              ? `Waiting for sender · ${secondsLeft}s`
+              : "Offer expired"}
           </Text>
         </View>
         <Text className="font-sans text-[11px] text-slate-secondary">
@@ -254,10 +253,35 @@ export default function RiderRadarScreen() {
       setRequests((prev) =>
         prev.filter((r) => r.deliveryId !== payload.deliveryId)
       );
+      toast.success("Offer accepted", "Head to the pickup address to begin.");
       router.push({
         pathname: "/(rider)/active-trip/[id]",
         params: { id: payload.deliveryId },
       });
+    };
+
+    const onCancelled = (payload: {
+      deliveryId: string;
+      trackingCode?: string;
+      reason?: string | null;
+    }) => {
+      if (!mounted) return;
+      setRequests((prev) =>
+        prev.filter((r) => r.deliveryId !== payload.deliveryId)
+      );
+      setPendingBids((prev) => {
+        if (!prev[payload.deliveryId]) return prev;
+        const next = { ...prev };
+        delete next[payload.deliveryId];
+        return next;
+      });
+      setExpandedId((prev) => (prev === payload.deliveryId ? null : prev));
+      toast.warning(
+        "Request cancelled",
+        payload.trackingCode
+          ? `Order ${payload.trackingCode} was cancelled by the sender.`
+          : "The sender cancelled that delivery request."
+      );
     };
 
     const syncSocket = async () => {
@@ -275,6 +299,9 @@ export default function RiderRadarScreen() {
 
       socket.off("delivery:assigned", onAssigned);
       socket.on("delivery:assigned", onAssigned);
+
+      socket.off("delivery:cancelled", onCancelled);
+      socket.on("delivery:cancelled", onCancelled);
 
       if (isOnline) {
         const { status } = await Location.requestForegroundPermissionsAsync();
@@ -313,6 +340,7 @@ export default function RiderRadarScreen() {
       if (socketRef) {
         socketRef.off("delivery:new_request", onNewRequest);
         socketRef.off("delivery:assigned", onAssigned);
+        socketRef.off("delivery:cancelled", onCancelled);
       }
       if (locationTimer) {
         clearInterval(locationTimer);
@@ -352,7 +380,7 @@ export default function RiderRadarScreen() {
       offeredFee < req.fairbandFloor ||
       offeredFee > req.fairbandCeiling
     ) {
-      Alert.alert(
+      toast.warning(
         "Outside FairBand limit",
         `Enter an amount between ${formatNaira(req.fairbandFloor)} and ${formatNaira(req.fairbandCeiling)}.`
       );
@@ -387,9 +415,13 @@ export default function RiderRadarScreen() {
           expired: false,
         },
       }));
+      toast.success(
+        "Offer sent",
+        `${formatNaira(offeredFee)} sent · waiting for sender.`
+      );
     } catch (err: unknown) {
-      Alert.alert(
-        "Unavailable",
+      toast.error(
+        "Offer unavailable",
         extractErrorMessage(err, "Could not send offer.")
       );
     } finally {
@@ -430,6 +462,17 @@ export default function RiderRadarScreen() {
   };
 
   const handleSignOut = async () => {
+    const result = await confirmAction({
+      title: "Sign out?",
+      message: isOnline
+        ? "You will go offline and stop receiving nearby delivery requests."
+        : "You can sign back in anytime to view available jobs.",
+      confirmLabel: "Sign out",
+      cancelLabel: "Stay signed in",
+      tone: "danger",
+    });
+    if (!result.confirmed) return;
+
     await signOut();
     router.replace("/(auth)/onboarding");
   };
