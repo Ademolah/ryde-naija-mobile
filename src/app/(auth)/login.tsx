@@ -18,6 +18,7 @@ import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/auth.store";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { getPostAuthRoute } from "@/lib/auth-routing";
 
 function formatNigerianLocalPhone(raw: string): string {
   const digitsOnly = raw.replace(/\D/g, "");
@@ -36,11 +37,14 @@ function toE164Nigeria(localFormatted: string): string {
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { role = "SENDER" } = useLocalSearchParams<{ role?: "SENDER" | "RIDER" }>();
+  const { role = "SENDER" } = useLocalSearchParams<{
+  role?: "SENDER" | "RIDER" | "FLEET_OWNER";
+  }>();
   const fetchMe = useAuthStore((s) => s.fetchMe);
 
   const [mode, setMode] = useState<"signin" | "signup">("signin");
-  const [fullName, setFullName] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [localPhone, setLocalPhone] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -55,6 +59,9 @@ export default function LoginScreen() {
 
   const handleSubmit = async () => {
     const cleanEmail = email.trim();
+    const cleanFirst = firstName.trim();
+    const cleanLast = lastName.trim();
+    const combinedFullName = `${cleanFirst} ${cleanLast}`.trim();
     const rawLocalDigits = localPhone.replace(/\D/g, "");
     const e164Phone = toE164Nigeria(localPhone);
 
@@ -64,8 +71,13 @@ export default function LoginScreen() {
     }
 
     if (mode === "signup") {
-      if (fullName.trim().length < 2) {
-        Alert.alert("Check details", "Enter your full name.");
+      if (cleanFirst.length < 2) {
+        Alert.alert("Check details", "Enter your legal first name (at least 2 characters).");
+        return;
+      }
+
+      if (cleanLast.length < 2) {
+        Alert.alert("Check details", "Enter your legal last name / surname (at least 2 characters).");
         return;
       }
 
@@ -93,7 +105,9 @@ export default function LoginScreen() {
           password,
           options: {
             data: {
-              full_name: fullName.trim(),
+              first_name: cleanFirst,
+              last_name: cleanLast,
+              full_name: combinedFullName,
               phone_number: e164Phone,
               role,
             },
@@ -104,7 +118,7 @@ export default function LoginScreen() {
         if (!data.session) {
           Alert.alert(
             "Verify your email",
-            "We sent a confirmation link to your email. Confirm it, then sign in."
+            "We sent a confirmation link to your email. Confirm it, then sign in to complete your verification."
           );
           setMode("signin");
           return;
@@ -112,7 +126,9 @@ export default function LoginScreen() {
 
         await api.post("/auth/bootstrap", {
           phoneNumber: e164Phone,
-          fullName: fullName.trim(),
+          firstName: cleanFirst,
+          lastName: cleanLast,
+          fullName: combinedFullName,
           email: cleanEmail,
           role,
         });
@@ -129,11 +145,24 @@ export default function LoginScreen() {
 
       // If signed in after email verification and public.users row wasn't bootstrapped yet
       if (!user && mode === "signin" && authMeta?.phone_number) {
+        const fallbackParts = (authMeta.full_name ?? "").trim().split(/\s+/).filter(Boolean);
+        const metaFirst = authMeta.first_name?.trim() || fallbackParts[0] || "";
+        const metaLast = authMeta.last_name?.trim() || fallbackParts.slice(1).join(" ") || "";
+        const metaFull =
+          authMeta.full_name?.trim() || `${metaFirst} ${metaLast}`.trim() || cleanEmail.split("@")[0];
+        const metaRole = String(authMeta.role ?? "").toUpperCase();
+        const bootstrapRole =
+          metaRole === "RIDER" || metaRole === "FLEET_OWNER" || metaRole === "MERCHANT"
+            ? metaRole
+            : "SENDER";
+
         await api.post("/auth/bootstrap", {
           phoneNumber: authMeta.phone_number,
-          fullName: authMeta.full_name ?? cleanEmail.split("@")[0],
+          firstName: metaFirst || undefined,
+          lastName: metaLast || undefined,
+          fullName: metaFull,
           email: cleanEmail,
-          role: (authMeta.role?.toUpperCase() === "RIDER" ? "RIDER" : "SENDER"),
+          role: bootstrapRole,
         });
         user = await fetchMe();
       }
@@ -148,14 +177,11 @@ export default function LoginScreen() {
 
       const resolvedRole = String(user.role ?? "").toUpperCase();
       if (__DEV__) {
-        console.log("[AUTH] Signed in:", user.email, "role:", resolvedRole);
+        console.log("[AUTH] Signed in:", user.email, "role:", resolvedRole, "kyc_tier:", user.kyc_tier);
       }
 
-      if (resolvedRole === "RIDER") {
-        router.replace("/(rider)/radar");
-      } else {
-        router.replace("/(sender)/home");
-      }
+      router.replace(getPostAuthRoute(user));
+
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : "Could not sign you in. Please try again.";
@@ -192,9 +218,9 @@ export default function LoginScreen() {
             <Text className="font-sans text-[15px] text-slate-secondary leading-6">
               {mode === "signin"
                 ? "Sign in to book deliveries or manage your trips."
-                : role === "RIDER"
-                ? "Start delivering across your city with a daily fee cap."
-                : "Just your name, phone, and email to get started."}
+                : role === "RIDER" || role === "FLEET_OWNER"
+                ? "Use your legal name exactly as it appears on your NIN."
+                : "Enter your legal name, phone, and email to get started."}
             </Text>
           </Animated.View>
 
@@ -240,13 +266,28 @@ export default function LoginScreen() {
           >
             {mode === "signup" ? (
               <>
-                <Input
-                  label="Full name"
-                  placeholder="e.g. Tunde Adebayo"
-                  value={fullName}
-                  onChangeText={setFullName}
-                  autoCapitalize="words"
-                />
+                <View className="gap-4">
+                  <Input
+                    label="First name"
+                    placeholder="e.g. Tunde"
+                    value={firstName}
+                    onChangeText={setFirstName}
+                    autoCapitalize="words"
+                  />
+
+                  <View>
+                    <Input
+                      label="Last name (surname)"
+                      placeholder="e.g. Adebayo"
+                      value={lastName}
+                      onChangeText={setLastName}
+                      autoCapitalize="words"
+                    />
+                    <Text className="font-sans text-xs text-slate-secondary mt-1.5">
+                      Must match your NIN slip exactly for identity verification.
+                    </Text>
+                  </View>
+                </View>
 
                 <View>
                   <Text className="font-medium text-sm text-obsidian mb-2">

@@ -3,23 +3,23 @@ import {
   Animated,
   Dimensions,
   Easing,
-  Image,
   Pressable,
+  ScrollView,
   Text,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as Haptics from "expo-haptics";
-import { ArrowRight, Bike, Package } from "lucide-react-native";
+import { ArrowRight, Bike, Package, Truck } from "lucide-react-native";
 import { Button } from "@/components/ui/Button";
 
-type SelectedRole = "SENDER" | "RIDER";
+type SelectedRole = "SENDER" | "RIDER" | "FLEET_OWNER";
 
 const { height: SCREEN_HEIGHT } = Dimensions.get("window");
 
 // Option A (Recommended): Drop a real high-res dispatch bike photo into
-// rydenaija-mobile/assets/images/courier-hero.jpg and uncomment this line:
+// senddly-mobile/assets/images/courier-hero.jpg and uncomment this line:
 // const HERO_IMAGE = require("../../assets/images/courier-hero.jpg");
 
 // Option B (Fallback): Direct Pexels CDN photo of a city delivery rider
@@ -27,13 +27,38 @@ const HERO_IMAGE = {
   uri: "https://images.pexels.com/photos/4393426/pexels-photo-4393426.jpeg?auto=compress&cs=tinysrgb&w=1200",
 };
 
+const ROLE_OPTIONS: Array<{
+  key: SelectedRole;
+  title: string;
+  desc: string;
+  icon: typeof Package;
+}> = [
+  {
+    key: "SENDER",
+    title: "Send a package",
+    desc: "Personal items & online orders",
+    icon: Package,
+  },
+  {
+    key: "RIDER",
+    title: "Deliver & earn",
+    desc: "Register your bike, van, or truck",
+    icon: Bike,
+  },
+  {
+    key: "FLEET_OWNER",
+    title: "Manage a fleet",
+    desc: "Multiple bikes, vans, trucks & riders",
+    icon: Truck,
+  },
+];
+
 export default function OnboardingScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const [role, setRole] = useState<SelectedRole>("SENDER");
   const [imageLoaded, setImageLoaded] = useState(false);
 
-  // Guaranteed 60fps native-driver entrance animations
   const imageScale = useRef(new Animated.Value(1.06)).current;
   const titleOpacity = useRef(new Animated.Value(0)).current;
   const titleY = useRef(new Animated.Value(18)).current;
@@ -112,11 +137,18 @@ export default function OnboardingScreen() {
     });
   };
 
+  const ctaLabel =
+    role === "SENDER"
+      ? "Get started"
+      : role === "RIDER"
+        ? "Join as a rider"
+        : "Register fleet";
+
   return (
     <View className="flex-1 bg-surface">
-      {/* Full-Bleed Top Editorial Photo */}
+      {/* Top Editorial Photo */}
       <View
-        style={{ height: SCREEN_HEIGHT * 0.44 }}
+        style={{ height: SCREEN_HEIGHT * 0.34 }}
         className="w-full overflow-hidden bg-obsidian"
       >
         <Animated.Image
@@ -131,163 +163,126 @@ export default function OnboardingScreen() {
           resizeMode="cover"
         />
 
-        {/* Minimal Wordmark Anchored Top-Left (No Badges/Blobs) */}
         <View
           style={{ top: insets.top + 14 }}
           className="absolute left-6 flex-row items-center gap-2.5"
         >
           <View className="w-8 h-8 rounded-lg bg-surface items-center justify-center">
-            <Text className="font-bold text-obsidian text-sm">R</Text>
+            <Text className="font-bold text-obsidian text-sm">S</Text>
           </View>
           <Text className="font-bold text-lg tracking-tight text-surface">
-            Rydenaija
+            Senddly
           </Text>
         </View>
       </View>
 
-      {/* Clean White Bottom Sheet Surface */}
+      {/* Bottom Sheet Surface */}
       <View
         style={{ paddingBottom: Math.max(insets.bottom, 20) }}
-        className="flex-1 bg-surface -mt-6 rounded-t-[28px] px-6 pt-7 justify-between"
+        className="flex-1 bg-surface -mt-6 rounded-t-[28px] px-6 pt-6"
       >
-        <View>
-          {/* Animated Headline */}
-          <Animated.View
-            style={{
-              opacity: titleOpacity,
-              transform: [{ translateY: titleY }],
-            }}
-          >
-            <Text className="font-bold text-[30px] leading-[36px] tracking-tight text-obsidian">
-              Move anything across town, reliably.
-            </Text>
-          </Animated.View>
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={{ flexGrow: 1, justifyContent: "space-between", paddingBottom: 8 }}
+        >
+          <View>
+            <Animated.View
+              style={{
+                opacity: titleOpacity,
+                transform: [{ translateY: titleY }],
+              }}
+            >
+              <Text className="font-bold text-[28px] leading-[34px] tracking-tight text-obsidian">
+                Move anything across town, reliably.
+              </Text>
+            </Animated.View>
 
-          {/* Animated Subcopy */}
-          <Animated.View
-            style={{
-              opacity: subtitleOpacity,
-              transform: [{ translateY: subtitleY }],
-            }}
-            className="mt-2.5"
-          >
-            <Text className="font-sans text-[15px] leading-[22px] text-slate-secondary">
-              Send parcels across Lagos, Abuja, and Port Harcourt with upfront pricing and live map tracking.
-            </Text>
-          </Animated.View>
+            <Animated.View
+              style={{
+                opacity: subtitleOpacity,
+                transform: [{ translateY: subtitleY }],
+              }}
+              className="mt-2"
+            >
+              <Text className="font-sans text-[14px] leading-[21px] text-slate-secondary">
+                Send parcels across Lagos, Abuja, and Port Harcourt with upfront pricing and verified handover.
+              </Text>
+            </Animated.View>
 
-          {/* Clean Hairline Role Selector */}
+            <Animated.View
+              style={{
+                opacity: controlsOpacity,
+                transform: [{ translateY: controlsY }],
+              }}
+              className="mt-5 gap-2.5"
+            >
+              {ROLE_OPTIONS.map((opt) => {
+                const Icon = opt.icon;
+                const selected = role === opt.key;
+                return (
+                  <Pressable
+                    key={opt.key}
+                    onPress={() => selectRole(opt.key)}
+                    className={`px-4 py-3 rounded-2xl border flex-row items-center justify-between ${
+                      selected
+                        ? "bg-obsidian border-obsidian"
+                        : "bg-surface border-surface-border"
+                    }`}
+                  >
+                    <View className="flex-row items-center gap-3.5 flex-1 pr-3">
+                      <Icon
+                        size={19}
+                        color={selected ? "#FFFFFF" : "#0B0F19"}
+                        strokeWidth={1.9}
+                      />
+                      <View className="flex-1">
+                        <Text
+                          className={`font-semibold text-[15px] ${
+                            selected ? "text-surface" : "text-obsidian"
+                          }`}
+                        >
+                          {opt.title}
+                        </Text>
+                        <Text
+                          className={`font-sans text-xs mt-0.5 ${
+                            selected
+                              ? "text-surface/70"
+                              : "text-slate-secondary"
+                          }`}
+                        >
+                          {opt.desc}
+                        </Text>
+                      </View>
+                    </View>
+                    <View
+                      className={`w-5 h-5 rounded-full border-2 items-center justify-center ${
+                        selected ? "border-surface" : "border-surface-border"
+                      }`}
+                    >
+                      {selected ? (
+                        <View className="w-2.5 h-2.5 rounded-full bg-surface" />
+                      ) : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </Animated.View>
+          </View>
+
           <Animated.View
             style={{
               opacity: controlsOpacity,
               transform: [{ translateY: controlsY }],
             }}
-            className="mt-6 gap-2.5"
+            className="pt-5"
           >
-            <Pressable
-              onPress={() => selectRole("SENDER")}
-              className={`px-4 py-3.5 rounded-2xl border flex-row items-center justify-between ${
-                role === "SENDER"
-                  ? "bg-obsidian border-obsidian"
-                  : "bg-surface border-surface-border"
-              }`}
-            >
-              <View className="flex-row items-center gap-3.5 flex-1">
-                <Package
-                  size={20}
-                  color={role === "SENDER" ? "#FFFFFF" : "#0B0F19"}
-                  strokeWidth={1.9}
-                />
-                <View className="flex-1">
-                  <Text
-                    className={`font-semibold text-[15px] ${
-                      role === "SENDER" ? "text-surface" : "text-obsidian"
-                    }`}
-                  >
-                    Send a package
-                  </Text>
-                  <Text
-                    className={`font-sans text-xs mt-0.5 ${
-                      role === "SENDER"
-                        ? "text-surface/70"
-                        : "text-slate-secondary"
-                    }`}
-                  >
-                    Personal items & online orders
-                  </Text>
-                </View>
-              </View>
-              <View
-                className={`w-5 h-5 rounded-full border-2 items-center justify-center ${
-                  role === "SENDER" ? "border-surface" : "border-surface-border"
-                }`}
-              >
-                {role === "SENDER" ? (
-                  <View className="w-2.5 h-2.5 rounded-full bg-surface" />
-                ) : null}
-              </View>
-            </Pressable>
-
-            <Pressable
-              onPress={() => selectRole("RIDER")}
-              className={`px-4 py-3.5 rounded-2xl border flex-row items-center justify-between ${
-                role === "RIDER"
-                  ? "bg-obsidian border-obsidian"
-                  : "bg-surface border-surface-border"
-              }`}
-            >
-              <View className="flex-row items-center gap-3.5 flex-1">
-                <Bike
-                  size={20}
-                  color={role === "RIDER" ? "#FFFFFF" : "#0B0F19"}
-                  strokeWidth={1.9}
-                />
-                <View className="flex-1">
-                  <Text
-                    className={`font-semibold text-[15px] ${
-                      role === "RIDER" ? "text-surface" : "text-obsidian"
-                    }`}
-                  >
-                    Deliver & earn
-                  </Text>
-                  <Text
-                    className={`font-sans text-xs mt-0.5 ${
-                      role === "RIDER"
-                        ? "text-surface/70"
-                        : "text-slate-secondary"
-                    }`}
-                  >
-                    Bikes, vans, and fleet partners
-                  </Text>
-                </View>
-              </View>
-              <View
-                className={`w-5 h-5 rounded-full border-2 items-center justify-center ${
-                  role === "RIDER" ? "border-surface" : "border-surface-border"
-                }`}
-              >
-                {role === "RIDER" ? (
-                  <View className="w-2.5 h-2.5 rounded-full bg-surface" />
-                ) : null}
-              </View>
-            </Pressable>
+            <Button
+              label={ctaLabel}
+              onPress={handleContinue}
+              rightIcon={<ArrowRight size={18} color="#FFFFFF" strokeWidth={2.2} />}
+            />
           </Animated.View>
-        </View>
-
-        {/* Bottom CTA */}
-        <Animated.View
-          style={{
-            opacity: controlsOpacity,
-            transform: [{ translateY: controlsY }],
-          }}
-          className="pt-4"
-        >
-          <Button
-            label={role === "SENDER" ? "Get started" : "Join as a rider"}
-            onPress={handleContinue}
-            rightIcon={<ArrowRight size={18} color="#FFFFFF" strokeWidth={2.2} />}
-          />
-        </Animated.View>
+        </ScrollView>
       </View>
     </View>
   );

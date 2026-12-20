@@ -4,16 +4,23 @@ import { supabase } from "../lib/supabase";
 import { disconnectSocket } from "../lib/socket";
 
 export type UserRole = "SENDER" | "MERCHANT" | "RIDER" | "FLEET_OWNER" | "ADMIN";
+export type VehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
 
 export interface UserProfile {
   id: string;
   phone_number: string;
   email: string | null;
+  first_name?: string;
+  last_name?: string;
   full_name: string;
   role: UserRole;
   kyc_tier: 1 | 2;
   rider_profile_id?: string;
   rider_kyc_status?: string;
+  vehicle_id?: string;
+  vehicle_class?: VehicleClass;
+  plate_number?: string;
+  vehicle_make_model?: string;
 }
 
 export interface WalletSummary {

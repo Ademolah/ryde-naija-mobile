@@ -3,6 +3,7 @@ import {
   Animated,
   Easing,
   Pressable,
+  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -21,17 +22,19 @@ import {
   Minus,
   Navigation,
   Plus,
+  RefreshCw,
+  ShieldAlert,
   SlidersHorizontal,
   X,
 } from "lucide-react-native";
 import { api } from "@/lib/api";
+import { formatVehicleLabel } from "@/lib/auth-routing";
 import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { useAuthStore } from "@/store/auth.store";
 import { Button } from "@/components/ui/Button";
 
 type CityCode = "LOS" | "ABV" | "PHC";
-type VehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
 
 interface DeliveryRequest {
   deliveryId: string;
@@ -201,22 +204,16 @@ function CountdownProgressBar({
 export default function RiderRadarScreen() {
   const router = useRouter();
   const user = useAuthStore((s) => s.user);
+  const fetchMe = useAuthStore((s) => s.fetchMe);
   const signOut = useAuthStore((s) => s.signOut);
 
-  const riderMeta = user as
-    | (typeof user & {
-        city_code?: CityCode;
-        vehicle_class?: VehicleClass;
-        rider_profile?: { city_code?: CityCode; vehicle_class?: VehicleClass };
-      })
-    | null;
-
-  const cityCode: CityCode =
-    riderMeta?.city_code ?? riderMeta?.rider_profile?.city_code ?? "LOS";
-  const vehicleClass: VehicleClass =
-    riderMeta?.vehicle_class ?? riderMeta?.rider_profile?.vehicle_class ?? "BIKE";
+  const cityCode: CityCode = "LOS";
+  const vehicleClass = user?.vehicle_class;
+  const kycStatus = String(user?.rider_kyc_status ?? "PENDING").toUpperCase();
+  const isApproved = kycStatus === "APPROVED" && Boolean(vehicleClass);
 
   const [isOnline, setIsOnline] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [requests, setRequests] = useState<DeliveryRequest[]>([]);
   const [biddingId, setBiddingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -224,7 +221,27 @@ export default function RiderRadarScreen() {
   const [etaDrafts, setEtaDrafts] = useState<Record<string, number>>({});
   const [pendingBids, setPendingBids] = useState<Record<string, PendingBidState>>({});
 
+  // Enforce NIN + vehicle onboarding before accessing dispatch radar
   useEffect(() => {
+    if (!user) return;
+    if (user.kyc_tier !== 2) {
+      router.replace("/(auth)/verify-nin");
+      return;
+    }
+    if (!user.rider_profile_id || !user.vehicle_class) {
+      router.replace("/(auth)/rider-onboarding");
+    }
+  }, [user, router]);
+
+  useEffect(() => {
+    if (!isApproved && isOnline) {
+      setIsOnline(false);
+    }
+  }, [isApproved, isOnline]);
+
+  useEffect(() => {
+    if (!vehicleClass) return;
+
     let mounted = true;
     let locationTimer: ReturnType<typeof setInterval> | null = null;
     let socketRef: Awaited<ReturnType<typeof getSocket>> | null = null;
@@ -290,7 +307,7 @@ export default function RiderRadarScreen() {
       socketRef = socket;
 
       socket.emit("courier:status:toggle", {
-        isOnline,
+        isOnline: isApproved && isOnline,
         cityCode,
       });
 
@@ -303,7 +320,7 @@ export default function RiderRadarScreen() {
       socket.off("delivery:cancelled", onCancelled);
       socket.on("delivery:cancelled", onCancelled);
 
-      if (isOnline) {
+      if (isApproved && isOnline) {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (!mounted || status !== "granted") return;
 
@@ -347,7 +364,16 @@ export default function RiderRadarScreen() {
         locationTimer = null;
       }
     };
-  }, [isOnline, cityCode, vehicleClass, router]);
+  }, [isApproved, isOnline, cityCode, vehicleClass, router]);
+
+  const handleRefreshProfile = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      await fetchMe();
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [fetchMe]);
 
   const markBidExpired = useCallback((deliveryId: string) => {
     setPendingBids((prev) => {
@@ -368,6 +394,17 @@ export default function RiderRadarScreen() {
       return next;
     });
     if (expandedId === deliveryId) setExpandedId(null);
+  };
+
+  const handleToggleOnline = (next: boolean) => {
+    if (next && !isApproved) {
+      toast.warning(
+        "Verification required",
+        "Your courier documents are still under review."
+      );
+      return;
+    }
+    setIsOnline(next);
   };
 
   const handleSubmitBid = async (
@@ -485,13 +522,23 @@ export default function RiderRadarScreen() {
         keyboardShouldPersistTaps="handled"
         className="px-6 pt-4"
         contentContainerStyle={{ paddingBottom: 36 }}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={() => void handleRefreshProfile()}
+            tintColor="#059669"
+            colors={["#059669"]}
+          />
+        }
       >
         {/* Top Row */}
         <View className="flex-row items-center justify-between mb-6">
           <View>
             <Text className="font-sans text-xs text-slate-secondary">
-              {user?.full_name ?? "Rider"} · {cityCode} ·{" "}
-              {vehicleClass.replace("_", " ")}
+              {user?.full_name ?? "Rider"} · {cityCode}
+              {vehicleClass
+                ? ` · ${formatVehicleLabel(vehicleClass)}${user?.plate_number ? ` (${user.plate_number})` : ""}`
+                : ""}
             </Text>
             <Text className="font-bold text-2xl tracking-tight text-obsidian">
               Available jobs
@@ -505,21 +552,58 @@ export default function RiderRadarScreen() {
           </Pressable>
         </View>
 
+        {/* KYC Review Gate Banner */}
+        {!isApproved ? (
+          <View className="p-4 rounded-2xl border border-amber-200 bg-amber-50 mb-5 gap-3">
+            <View className="flex-row items-start gap-3">
+              <ShieldAlert size={18} color="#B45309" strokeWidth={2} />
+              <View className="flex-1">
+                <Text className="font-semibold text-sm text-obsidian">
+                  {kycStatus === "REJECTED"
+                    ? "Courier verification needs attention"
+                    : "Account under review"}
+                </Text>
+                <Text className="font-sans text-xs text-slate-secondary mt-1 leading-5">
+                  {kycStatus === "REJECTED"
+                    ? "Contact Senddly Support or re-submit your documents to start receiving jobs."
+                    : "Your NIN, license, and vehicle details are being reviewed. You can go online once approved."}
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              onPress={() => void handleRefreshProfile()}
+              className="self-start flex-row items-center gap-1.5 px-3 py-2 rounded-lg bg-surface border border-surface-border"
+            >
+              <RefreshCw size={12} color="#0B0F19" strokeWidth={2.2} />
+              <Text className="font-semibold text-xs text-obsidian">
+                Check status
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {/* Online Toggle Card */}
-        <View className="flex-row items-center justify-between p-4 rounded-2xl border border-surface-border bg-surface-subtle mb-6">
+        <View
+          className={`flex-row items-center justify-between p-4 rounded-2xl border border-surface-border bg-surface-subtle mb-6 ${
+            !isApproved ? "opacity-60" : ""
+          }`}
+        >
           <View className="flex-1 pr-4">
             <Text className="font-semibold text-base text-obsidian">
               {isOnline ? "You're online" : "You're offline"}
             </Text>
             <Text className="font-sans text-xs text-slate-secondary mt-0.5">
-              {isOnline
-                ? "Receiving delivery requests near you"
-                : "Go online to start seeing jobs"}
+              {!isApproved
+                ? "Approval required before going online"
+                : isOnline
+                  ? "Receiving delivery requests near you"
+                  : "Go online to start seeing jobs"}
             </Text>
           </View>
           <Switch
             value={isOnline}
-            onValueChange={setIsOnline}
+            disabled={!isApproved}
+            onValueChange={handleToggleOnline}
             trackColor={{ false: "#CBD5E1", true: "#059669" }}
             thumbColor="#FFFFFF"
           />
@@ -530,13 +614,16 @@ export default function RiderRadarScreen() {
           <View className="rounded-2xl border border-surface-border bg-surface-subtle p-8 items-center">
             <Navigation size={20} color="#64748B" strokeWidth={1.8} />
             <Text className="font-semibold text-sm text-obsidian mt-3">
-              {isOnline
-                ? "Waiting for nearby requests"
-                : "Switch online for jobs"}
+              {!isApproved
+                ? "Verification pending"
+                : isOnline
+                  ? "Waiting for nearby requests"
+                  : "Switch online for jobs"}
             </Text>
             <Text className="font-sans text-xs text-slate-secondary text-center mt-1 leading-5">
-              New delivery requests around your location will appear here
-              instantly.
+              {!isApproved
+                ? "Once approved, pull down to refresh and switch online."
+                : "New delivery requests around your location will appear here instantly."}
             </Text>
           </View>
         ) : (
@@ -569,7 +656,6 @@ export default function RiderRadarScreen() {
                   className="p-4 rounded-2xl border border-surface-border bg-surface"
                   style={styles.cardShadow}
                 >
-                  {/* Card Header */}
                   <View className="flex-row items-start justify-between mb-3">
                     <View className="flex-1 pr-3">
                       <View className="flex-row items-center gap-2 flex-wrap">
@@ -606,7 +692,6 @@ export default function RiderRadarScreen() {
                     </View>
                   </View>
 
-                  {/* Route */}
                   <View className="gap-2 mb-4 py-2.5 px-3 rounded-xl bg-surface-subtle border border-surface-border">
                     <View className="flex-row items-center gap-2">
                       <MapPin size={14} color="#059669" />
@@ -628,7 +713,6 @@ export default function RiderRadarScreen() {
                     </View>
                   </View>
 
-                  {/* Pending Offer Countdown State */}
                   {pending && !pending.expired ? (
                     <View className="p-3.5 rounded-xl bg-emerald-light/60 border border-emerald-brand/25">
                       <View className="flex-row items-center justify-between mb-2">
@@ -681,7 +765,6 @@ export default function RiderRadarScreen() {
                     </View>
                   ) : (
                     <>
-                      {/* Primary Action Row */}
                       <View className="flex-row gap-2.5">
                         <View className="flex-1">
                           <Button
@@ -724,7 +807,6 @@ export default function RiderRadarScreen() {
                         ) : null}
                       </View>
 
-                      {/* Expandable Counter-Offer Panel */}
                       {isExpanded ? (
                         <View className="mt-3 pt-3.5 border-t border-surface-border gap-3">
                           {increaseChips.length > 0 ? (
@@ -772,7 +854,6 @@ export default function RiderRadarScreen() {
                             </Text>
                           )}
 
-                          {/* Stepper + Direct Naira Input */}
                           <View className="flex-row items-center gap-2">
                             <Pressable
                               onPress={() => handleStepOffer(req, -50)}
@@ -831,7 +912,6 @@ export default function RiderRadarScreen() {
                             </Text>
                           ) : null}
 
-                          {/* ETA Selection */}
                           <View className="flex-row items-center justify-between">
                             <Text className="font-medium text-xs text-slate-secondary">
                               Pickup ETA

@@ -38,7 +38,7 @@ export default function SenderSettingsScreen() {
           </View>
           <View className="flex-1">
             <Text className="font-bold text-base text-obsidian">
-              {user?.full_name ?? "Rydenaija User"}
+              {user?.full_name ?? "Senddly User"}
             </Text>
             <Text className="font-sans text-xs text-slate-secondary mt-0.5">
               {user?.email ?? user?.phone_number ?? ""}

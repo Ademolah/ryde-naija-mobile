@@ -3,6 +3,7 @@ import { Animated, Easing, StatusBar, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ArrowUpRight } from "lucide-react-native";
 import { useAuthStore } from "@/store/auth.store";
+import { getPostAuthRoute } from "@/lib/auth-routing";
 
 export default function Index() {
   const router = useRouter();
@@ -57,13 +58,7 @@ export default function Index() {
 
       if (!active) return;
 
-      if (!user) {
-        router.replace("/(auth)/onboarding");
-      } else if (user.role === "RIDER") {
-        router.replace("/(rider)/radar");
-      } else {
-        router.replace("/(sender)/home");
-      }
+      router.replace(getPostAuthRoute(user) as never);
     };
 
     void bootstrap();
@@ -90,7 +85,7 @@ export default function Index() {
         >
           <View className="flex-row items-center">
             <Text className="font-bold text-[26px] tracking-tighter text-obsidian">
-              R
+              S
             </Text>
             <ArrowUpRight size={18} color="#0B0F19" strokeWidth={3} style={{ marginLeft: -2, marginTop: -8 }} />
           </View>
@@ -104,7 +99,7 @@ export default function Index() {
           className="items-center"
         >
           <Text className="font-bold text-[28px] tracking-tight text-surface">
-            Rydenaija
+            Senddly
           </Text>
           <Text className="font-sans text-[13px] tracking-widest uppercase text-surface/50 mt-1.5">
             Courier Dispatch

@@ -1,18 +1,19 @@
 {
   "expo": {
-    "name": "Rydenaija",
-    "slug": "rydenaija-mobile",
+    "name": "Senddly",
+    "slug": "senddly-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "rydenaijamobile",
+    "scheme": "senddly",
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/expo.icon",
-      "bundleIdentifier": "com.rydenaija.mobile"
+      "bundleIdentifier": "com.senddly.mobile"
     },
     "android": {
-      "package": "com.rydenaija.mobile",
+      "package": "com.senddly.mobile",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#0B0F19",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

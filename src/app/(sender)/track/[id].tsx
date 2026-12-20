@@ -301,7 +301,7 @@ export default function LiveTrackingScreen() {
   const handleShare = async () => {
     try {
       await Share.share({
-        message: `Track my Rydenaija delivery (${trackingCode ?? deliveryId}) live in the app.`,
+        message: `Track my Senddly delivery (${trackingCode ?? deliveryId}) live in the app.`,
       });
     } catch {
       toast.error("Could not share", "Try again in a moment.");
