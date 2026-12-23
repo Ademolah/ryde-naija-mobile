@@ -6,7 +6,6 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
-  Alert,
   TextInput,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -24,6 +23,7 @@ import {
   isValidNigerianPhone,
   toE164Nigeria,
 } from "@/lib/phone";
+import { toast } from "@/lib/feedback";
 
 
 
@@ -58,23 +58,23 @@ export default function LoginScreen() {
     const e164Phone = toE164Nigeria(localPhone);
 
     if (!cleanEmail || password.length < 6) {
-      Alert.alert("Check details", "Enter a valid email and password (min 6 characters).");
+      toast.warning("Check details", "Enter a valid email and password (min 6 characters).");
       return;
     }
 
     if (mode === "signup") {
       if (cleanFirst.length < 2) {
-        Alert.alert("Check details", "Enter your legal first name (at least 2 characters).");
+        toast.warning("Check details", "Enter your legal first name (at least 2 characters).");
         return;
       }
 
       if (cleanLast.length < 2) {
-        Alert.alert("Check details", "Enter your legal last name / surname (at least 2 characters).");
+        toast.warning("Check details", "Enter your legal last name / surname (at least 2 characters).");
         return;
       }
 
       if (!isValidNigerianPhone(localPhone)) {
-        Alert.alert(
+        toast.warning(
           "Invalid phone number",
           "Enter a valid 11-digit Nigerian number (or 10 digits after +234)."
         );
@@ -82,7 +82,7 @@ export default function LoginScreen() {
       }
 
       if (password !== confirmPassword) {
-        Alert.alert("Passwords do not match", "Make sure both password fields are identical.");
+        toast.warning("Passwords do not match", "Make sure both password fields are identical.");
         return;
       }
     }
@@ -108,7 +108,7 @@ export default function LoginScreen() {
         if (error) throw error;
 
         if (!data.session) {
-          Alert.alert(
+          toast.info(
             "Verify your email",
             "We sent a confirmation link to your email. Confirm it, then sign in to complete your verification."
           );
@@ -160,7 +160,7 @@ export default function LoginScreen() {
       }
 
       if (!user) {
-        Alert.alert(
+        toast.error(
           "Could not load profile",
           "Your account authenticated, but we could not fetch your profile. Please check your connection and try again."
         );
@@ -177,7 +177,7 @@ export default function LoginScreen() {
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : "Could not sign you in. Please try again.";
-      Alert.alert("Authentication Error", message);
+      toast.error("Authentication Error", message);
     } finally {
       setLoading(false);
     }

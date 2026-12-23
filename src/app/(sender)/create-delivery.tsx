@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -16,6 +15,7 @@ import { api } from "@/lib/api";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { isValidNigerianPhone, normalizeNigerianE164Input } from "@/lib/phone";
+import { toast } from "@/lib/feedback";
 
 type VehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
 type DeliveryMode = "EXPRESS" | "SMART_BATCH";
@@ -91,18 +91,18 @@ export default function CreateDeliveryScreen() {
 
   const handleSubmit = async () => {
     if (!pickupAddress.trim() || !dropoffAddress.trim()) {
-      Alert.alert("Missing address", "Enter both pickup and drop-off addresses.");
+      toast.warning("Missing address", "Enter both pickup and drop-off addresses.");
       return;
     }
     if (recipientName.trim().length < 2 || !isValidNigerianPhone(recipientPhone)) {
-      Alert.alert(
+      toast.info(
         "Recipient details",
         "Enter the recipient's name and a valid Nigerian phone number."
       );
       return;
     }
     if (!quote || offerFee <= 0) {
-      Alert.alert("Price unavailable", "Wait for your price estimate to load.");
+      toast.warning("Price unavailable", "Wait for your price estimate to load.");
       return;
     }
 
@@ -145,7 +145,7 @@ export default function CreateDeliveryScreen() {
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : "Could not create delivery. Try again.";
-      Alert.alert("Booking failed", message);
+      toast.error("Booking failed", message);
     } finally {
       setSubmitting(false);
     }

@@ -17,6 +17,7 @@ import { getPostAuthRoute } from "@/lib/auth-routing";
 import { useAuthStore, type UserProfile } from "@/store/auth.store";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { toast } from "@/lib/feedback";
 
 export default function VerifyNinScreen() {
   const router = useRouter();
@@ -49,7 +50,7 @@ export default function VerifyNinScreen() {
 
   const handleSubmit = async () => {
     if (!/^\d{11}$/.test(nin)) {
-      Alert.alert("Invalid NIN", "Please enter a valid 11-digit NIN.");
+      toast.warning("Invalid NIN", "Please enter a valid 11-digit NIN.");
       return;
     }
 
@@ -85,7 +86,7 @@ export default function VerifyNinScreen() {
         (err instanceof Error
           ? err.message
           : "Could not verify your NIN. Please try again.");
-      Alert.alert("Verification failed", apiMessage);
+      toast.error("Verification failed", apiMessage);
     } finally {
       setSubmitting(false);
     }
