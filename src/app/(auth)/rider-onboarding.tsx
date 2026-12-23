@@ -22,6 +22,11 @@ import {
 } from "lucide-react-native";
 import { api } from "@/lib/api";
 import { toast } from "@/lib/feedback";
+import {
+  formatNigerianLocalPhone,
+  isValidNigerianPhone,
+  toE164Nigeria,
+} from "@/lib/phone";
 import { useAuthStore, type VehicleClass } from "@/store/auth.store";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
@@ -66,20 +71,8 @@ const FUEL_OPTIONS: Array<{ key: FuelType; label: string }> = [
 
 const STEP_TITLES = [
   { title: "Your vehicle", sub: "Select the exact vehicle class you operate." },
-  { title: "Driver credentials", sub: "FRSC license and compliance permits." },
-  { title: "Two guarantors", sub: "Required contacts for package security." },
+  { title: "Guarantor", sub: "Required contact for package security." },
 ] as const;
-
-function formatNigerianLocalPhone(raw: string): string {
-  const digits = raw.replace(/\D/g, "").replace(/^0+/, "").slice(0, 10);
-  if (digits.length <= 3) return digits;
-  if (digits.length <= 6) return `${digits.slice(0, 3)} ${digits.slice(3)}`;
-  return `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}`;
-}
-
-function toE164Nigeria(localFormatted: string): string {
-  return `+234${localFormatted.replace(/\D/g, "")}`;
-}
 
 function formatIsoDateInput(raw: string): string {
   const digits = raw.replace(/\D/g, "").slice(0, 8);
@@ -117,7 +110,7 @@ export default function RiderOnboardingScreen() {
   const fetchMe = useAuthStore((s) => s.fetchMe);
   const signOut = useAuthStore((s) => s.signOut);
 
-  const [step, setStep] = useState<0 | 1 | 2>(0);
+  const [step, setStep] = useState<0 | 1>(0);
   const [submitting, setSubmitting] = useState(false);
 
   // Explicitly null so no rider silently defaults to BIKE
@@ -129,16 +122,10 @@ export default function RiderOnboardingScreen() {
   const [roadworthinessExpiry, setRoadworthinessExpiry] = useState("");
   const [insuranceExpiry, setInsuranceExpiry] = useState("");
 
-  const [licenseNumber, setLicenseNumber] = useState("");
-  const [lasdriCardNumber, setLasdriCardNumber] = useState("");
-  const [lassraId, setLassraId] = useState("");
-
   const [guarantor1Name, setGuarantor1Name] = useState("");
   const [guarantor1Phone, setGuarantor1Phone] = useState("");
-  const [guarantor2Name, setGuarantor2Name] = useState("");
-  const [guarantor2Phone, setGuarantor2Phone] = useState("");
 
-  // Guard: force NIN verification before vehicle/license onboarding
+  // Guard: force NIN verification before vehicle/guarantor onboarding
   useEffect(() => {
     if (!user) return;
     if (user.kyc_tier !== 2) {
@@ -194,41 +181,23 @@ export default function RiderOnboardingScreen() {
   };
 
   const validateStep1 = (): boolean => {
-    if (licenseNumber.trim().length < 8) {
+    const g1E164 = toE164Nigeria(guarantor1Phone);
+
+    if (guarantor1Name.trim().length < 3) {
       toast.warning(
-        "License number required",
-        "Enter your valid FRSC rider or driver license number (min 8 characters)."
+        "Guarantor name required",
+        "Enter at least 3 characters for your guarantor's name."
       );
       return false;
     }
-    return true;
-  };
-
-  const validateStep2 = (): boolean => {
-    const g1Digits = guarantor1Phone.replace(/\D/g, "");
-    const g2Digits = guarantor2Phone.replace(/\D/g, "");
-    const g1E164 = toE164Nigeria(guarantor1Phone);
-    const g2E164 = toE164Nigeria(guarantor2Phone);
-
-    if (guarantor1Name.trim().length < 2 || guarantor2Name.trim().length < 2) {
-      toast.warning("Guarantor names required", "Enter full names for both guarantors.");
-      return false;
-    }
-    if (g1Digits.length !== 10 || g2Digits.length !== 10) {
+    if (!isValidNigerianPhone(guarantor1Phone)) {
       toast.warning(
         "Invalid guarantor phone",
-        "Enter 10 digits after +234 for each guarantor."
+        "Enter a valid 11-digit Nigerian number (or 10 digits after +234)."
       );
       return false;
     }
-    if (g1E164 === g2E164) {
-      toast.warning(
-        "Duplicate phone number",
-        "Use two different phone numbers for your guarantors."
-      );
-      return false;
-    }
-    if (user?.phone_number && (g1E164 === user.phone_number || g2E164 === user.phone_number)) {
+    if (user?.phone_number && g1E164 === user.phone_number) {
       toast.warning(
         "Use another contact",
         "You cannot list your own phone number as a guarantor."
@@ -240,24 +209,18 @@ export default function RiderOnboardingScreen() {
 
   const handleNext = () => {
     if (step === 0 && validateStep0()) setStep(1);
-    else if (step === 1 && validateStep1()) setStep(2);
   };
 
   const handleSubmit = async () => {
-    if (!validateStep0() || !validateStep1() || !validateStep2() || !vehicleClass) {
+    if (!validateStep0() || !validateStep1() || !vehicleClass) {
       return;
     }
 
     setSubmitting(true);
     try {
       await api.post("/auth/kyc/rider", {
-        licenseNumber: licenseNumber.trim().toUpperCase(),
-        lasdriCardNumber: lasdriCardNumber.trim() || undefined,
-        lassraId: lassraId.trim() || undefined,
         guarantor1Name: guarantor1Name.trim(),
         guarantor1Phone: toE164Nigeria(guarantor1Phone),
-        guarantor2Name: guarantor2Name.trim(),
-        guarantor2Phone: toE164Nigeria(guarantor2Phone),
         vehicle: {
           vehicleClass,
           plateNumber: plateNumber.trim().toUpperCase(),
@@ -272,7 +235,7 @@ export default function RiderOnboardingScreen() {
       await fetchMe();
       toast.success(
         "Profile submitted",
-        "Your vehicle and license are now under review."
+        "Your vehicle and guarantor details are now under review."
       );
       router.replace("/(rider)/radar");
     } catch (err: unknown) {
@@ -307,7 +270,7 @@ export default function RiderOnboardingScreen() {
             <View className="flex-row items-center gap-3">
               {step > 0 ? (
                 <Pressable
-                  onPress={() => setStep((prev) => (prev - 1) as 0 | 1 | 2)}
+                  onPress={() => setStep(0)}
                   className="w-10 h-10 rounded-full border border-surface-border bg-surface-subtle items-center justify-center"
                 >
                   <ArrowLeft size={18} color="#0B0F19" />
@@ -315,7 +278,7 @@ export default function RiderOnboardingScreen() {
               ) : null}
               <View>
                 <Text className="font-sans text-[11px] uppercase tracking-wider text-slate-secondary">
-                  Step {step + 1} of 3
+                  Step {step + 1} of 2
                 </Text>
                 <Text className="font-bold text-xl tracking-tight text-obsidian">
                   {STEP_TITLES[step].title}
@@ -335,7 +298,7 @@ export default function RiderOnboardingScreen() {
 
           {/* Progress Rail */}
           <View className="flex-row gap-2 mb-5">
-            {[0, 1, 2].map((idx) => (
+            {[0, 1].map((idx) => (
               <View
                 key={idx}
                 className={`flex-1 h-1 rounded-full ${
@@ -487,7 +450,7 @@ export default function RiderOnboardingScreen() {
             </View>
           ) : null}
 
-          {/* Step 1: License & Permits */}
+          {/* Step 1: Single Guarantor */}
           {step === 1 ? (
             <View className="gap-5 mb-8">
               <View className="p-3.5 rounded-xl border border-surface-border bg-surface-subtle">
@@ -499,41 +462,9 @@ export default function RiderOnboardingScreen() {
                 </Text>
               </View>
 
-              <Input
-                label="FRSC license number"
-                placeholder="e.g. ABC12345AA67"
-                value={licenseNumber}
-                onChangeText={(t) => setLicenseNumber(t.toUpperCase())}
-                autoCapitalize="characters"
-                maxLength={40}
-              />
-
-              <Input
-                label="LASDRI card number (optional)"
-                placeholder="Enter card number if available"
-                value={lasdriCardNumber}
-                onChangeText={(t) => setLasdriCardNumber(t.toUpperCase())}
-                autoCapitalize="characters"
-                maxLength={40}
-              />
-
-              <Input
-                label="LASSRA ID (optional)"
-                placeholder="Enter ID if available"
-                value={lassraId}
-                onChangeText={(t) => setLassraId(t.toUpperCase())}
-                autoCapitalize="characters"
-                maxLength={40}
-              />
-            </View>
-          ) : null}
-
-          {/* Step 2: Guarantors */}
-          {step === 2 ? (
-            <View className="gap-6 mb-8">
               <View className="p-4 rounded-2xl border border-surface-border bg-surface-subtle gap-4">
                 <Text className="font-semibold text-sm text-obsidian">
-                  Guarantor 1
+                  Guarantor
                 </Text>
                 <Input
                   label="Full name"
@@ -560,44 +491,7 @@ export default function RiderOnboardingScreen() {
                       placeholder="801 234 5678"
                       placeholderTextColor="#94A3B8"
                       keyboardType="phone-pad"
-                      maxLength={12}
-                      style={styles.phoneInput}
-                      className="flex-1 h-full px-4 font-sans text-[15px] text-obsidian"
-                    />
-                  </View>
-                </View>
-              </View>
-
-              <View className="p-4 rounded-2xl border border-surface-border bg-surface-subtle gap-4">
-                <Text className="font-semibold text-sm text-obsidian">
-                  Guarantor 2
-                </Text>
-                <Input
-                  label="Full name"
-                  placeholder="e.g. Amina Yusuf"
-                  value={guarantor2Name}
-                  onChangeText={setGuarantor2Name}
-                  autoCapitalize="words"
-                />
-                <View>
-                  <Text className="font-medium text-sm text-obsidian mb-2">
-                    Phone number
-                  </Text>
-                  <View style={styles.phoneWrap}>
-                    <View style={styles.phonePrefix}>
-                      <Text className="font-semibold text-[15px] text-obsidian">
-                        +234
-                      </Text>
-                    </View>
-                    <TextInput
-                      value={guarantor2Phone}
-                      onChangeText={(t) =>
-                        setGuarantor2Phone(formatNigerianLocalPhone(t))
-                      }
-                      placeholder="802 345 6789"
-                      placeholderTextColor="#94A3B8"
-                      keyboardType="phone-pad"
-                      maxLength={12}
+                      maxLength={18}
                       style={styles.phoneInput}
                       className="flex-1 h-full px-4 font-sans text-[15px] text-obsidian"
                     />
@@ -607,7 +501,7 @@ export default function RiderOnboardingScreen() {
             </View>
           ) : null}
 
-          {step < 2 ? (
+          {step === 0 ? (
             <Button
               label="Continue"
               onPress={handleNext}

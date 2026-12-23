@@ -19,21 +19,13 @@ import { useAuthStore } from "@/store/auth.store";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { getPostAuthRoute } from "@/lib/auth-routing";
+import {
+  formatNigerianLocalPhone,
+  isValidNigerianPhone,
+  toE164Nigeria,
+} from "@/lib/phone";
 
-function formatNigerianLocalPhone(raw: string): string {
-  const digitsOnly = raw.replace(/\D/g, "");
-  const withoutLeadingZeros = digitsOnly.replace(/^0+/, "");
-  const capped = withoutLeadingZeros.slice(0, 10);
 
-  if (capped.length <= 3) return capped;
-  if (capped.length <= 6) return `${capped.slice(0, 3)} ${capped.slice(3)}`;
-  return `${capped.slice(0, 3)} ${capped.slice(3, 6)} ${capped.slice(6)}`;
-}
-
-function toE164Nigeria(localFormatted: string): string {
-  const digits = localFormatted.replace(/\D/g, "");
-  return `+234${digits}`;
-}
 
 export default function LoginScreen() {
   const router = useRouter();
@@ -62,7 +54,7 @@ export default function LoginScreen() {
     const cleanFirst = firstName.trim();
     const cleanLast = lastName.trim();
     const combinedFullName = `${cleanFirst} ${cleanLast}`.trim();
-    const rawLocalDigits = localPhone.replace(/\D/g, "");
+    
     const e164Phone = toE164Nigeria(localPhone);
 
     if (!cleanEmail || password.length < 6) {
@@ -81,10 +73,10 @@ export default function LoginScreen() {
         return;
       }
 
-      if (rawLocalDigits.length !== 10 || rawLocalDigits.startsWith("0")) {
+      if (!isValidNigerianPhone(localPhone)) {
         Alert.alert(
           "Invalid phone number",
-          "Enter 10 digits after +234 (for example: 801 234 5678). Do not start with 0."
+          "Enter a valid 11-digit Nigerian number (or 10 digits after +234)."
         );
         return;
       }
@@ -305,12 +297,12 @@ export default function LoginScreen() {
                       placeholder="801 234 5678"
                       placeholderTextColor="#94A3B8"
                       keyboardType="phone-pad"
-                      maxLength={12}
+                      maxLength={18}
                       className="flex-1 h-full px-4 font-sans text-[15px] text-obsidian tracking-wide"
                     />
                   </View>
                   <Text className="font-sans text-xs text-slate-secondary mt-1.5">
-                    Enter 10 digits without the leading 0.
+                    You can include the leading 0 or +234 — we format it automatically.
                   </Text>
                 </View>
               </>

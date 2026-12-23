@@ -31,6 +31,12 @@ import { confirmAction, toast } from "@/lib/feedback";
 import { useAuthStore, type VehicleClass } from "@/store/auth.store";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import {
+  extractNigerianLocalDigits,
+  formatNigerianLocalPhone,
+  isValidNigerianPhone,
+  toE164Nigeria,
+} from "@/lib/phone";
 
 type FuelType = "PMS" | "CNG" | "EV";
 
@@ -81,16 +87,6 @@ function formatIsoDateInput(raw: string): string {
   return `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6)}`;
 }
 
-function formatNigerianLocalPhone(raw: string): string {
-  const digits = raw.replace(/\D/g, "").replace(/^0+/, "").slice(0, 10);
-  if (digits.length <= 3) return digits;
-  if (digits.length <= 6) return `${digits.slice(0, 3)} ${digits.slice(3)}`;
-  return `${digits.slice(0, 3)} ${digits.slice(3, 6)} ${digits.slice(6)}`;
-}
-
-function toE164Nigeria(localFormatted: string): string {
-  return `+234${localFormatted.replace(/\D/g, "")}`;
-}
 
 function getExpiryTone(dateStr: string): "expired" | "soon" | "ok" {
   const today = new Date().toISOString().slice(0, 10);
@@ -195,9 +191,12 @@ export default function FleetDashboardScreen() {
       return;
     }
 
-    const optDigits = riderPhoneOptional.replace(/\D/g, "");
+    const optDigits = extractNigerianLocalDigits(riderPhoneOptional);
     if (optDigits.length > 0 && optDigits.length !== 10) {
-      toast.warning("Invalid rider phone", "Enter 10 digits after +234, or leave blank.");
+      toast.warning(
+        "Invalid rider phone",
+        "Enter a valid 11-digit Nigerian number (or 10 digits after +234), or leave blank."
+      );
       return;
     }
 
@@ -243,8 +242,11 @@ export default function FleetDashboardScreen() {
     if (!assignTarget) return;
 
     const digits = assignPhone.replace(/\D/g, "");
-    if (!unassign && digits.length !== 10) {
-      toast.warning("Invalid phone number", "Enter 10 digits after +234.");
+    if (!unassign && !isValidNigerianPhone(assignPhone)) {
+      toast.warning(
+        "Invalid phone number",
+        "Enter a valid 11-digit Nigerian number (or 10 digits after +234)."
+      );
       return;
     }
 

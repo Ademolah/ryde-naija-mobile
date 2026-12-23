@@ -15,6 +15,7 @@ import { ArrowLeft, Minus, Plus } from "lucide-react-native";
 import { api } from "@/lib/api";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { isValidNigerianPhone, normalizeNigerianE164Input } from "@/lib/phone";
 
 type VehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
 type DeliveryMode = "EXPRESS" | "SMART_BATCH";
@@ -93,8 +94,11 @@ export default function CreateDeliveryScreen() {
       Alert.alert("Missing address", "Enter both pickup and drop-off addresses.");
       return;
     }
-    if (recipientName.trim().length < 2 || recipientPhone.trim().length < 10) {
-      Alert.alert("Recipient details", "Enter the recipient's name and phone number.");
+    if (recipientName.trim().length < 2 || !isValidNigerianPhone(recipientPhone)) {
+      Alert.alert(
+        "Recipient details",
+        "Enter the recipient's name and a valid Nigerian phone number."
+      );
       return;
     }
     if (!quote || offerFee <= 0) {
@@ -124,7 +128,7 @@ export default function CreateDeliveryScreen() {
           pickupAddress: pickupAddress.trim(),
           dropoffAddress: dropoffAddress.trim(),
           recipientName: recipientName.trim(),
-          recipientPhone: recipientPhone.trim(),
+          recipientPhone: normalizeNigerianE164Input(recipientPhone),
         },
         {
           headers: {
@@ -293,9 +297,10 @@ export default function CreateDeliveryScreen() {
             <Input
               label="Recipient phone"
               value={recipientPhone}
-              onChangeText={setRecipientPhone}
+              onChangeText={(t) => setRecipientPhone(normalizeNigerianE164Input(t))}
               placeholder="+2348098765432"
               keyboardType="phone-pad"
+              maxLength={18}
             />
             <Input
               label="Item note (optional)"

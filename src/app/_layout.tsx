@@ -12,6 +12,7 @@ import {
 import * as SplashScreen from "expo-splash-screen";
 import { FeedbackHost } from "@/components/ui/FeedbackHost";
 
+
 SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
@@ -42,6 +43,7 @@ export default function RootLayout() {
           animation: "fade_from_bottom",
         }}
       />
+     <FeedbackHost />
     </>
   );
 }
