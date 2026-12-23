@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Pressable,
   Share,
@@ -21,6 +21,32 @@ import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
 import { LiveMap, type Coordinate } from "@/components/LiveMap";
+import { SenderPaymentPinCard } from "@/components/SenderPaymentPinCard";
+import { useDeliveryPaymentSocket } from "@/hooks/useDeliveryPaymentSocket";
+
+type PaymentMethod = "WALLET" | "CARD" | "BANK_TRANSFER" | "POD_ESCROW";
+type PaymentStatus =
+  | "UNPAID"
+  | "PENDING"
+  | "PAID"
+  | "REFUND_PENDING"
+  | "REFUNDED"
+  | "DISPUTED";
+
+const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
+  "WALLET",
+  "CARD",
+  "BANK_TRANSFER",
+  "POD_ESCROW",
+]);
+const VALID_PAYMENT_STATUSES = new Set<PaymentStatus>([
+  "UNPAID",
+  "PENDING",
+  "PAID",
+  "REFUND_PENDING",
+  "REFUNDED",
+  "DISPUTED",
+]);
 
 const STATUS_LABELS: Record<string, string> = {
   ASSIGNED: "Rider heading to pickup",
@@ -38,6 +64,11 @@ const CANCEL_REASONS = [
   "Rider taking too long",
   "Found another rider",
 ];
+
+function parseAmount(value: unknown, fallback = 0): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
 
 function extractErrorMessage(err: unknown, fallback: string): string {
   const axiosData = (
@@ -178,12 +209,29 @@ export default function LiveTrackingScreen() {
     []
   );
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const [status, setStatus] = useState("ASSIGNED");
   const statusRef = useRef("ASSIGNED");
   const [trackingCode, setTrackingCode] = useState<string | undefined>(
     trackingParam
   );
   const [pickupPin, setPickupPin] = useState<string | undefined>(pinParam);
+  const [dropoffPin, setDropoffPin] = useState<string | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("WALLET");
+  const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>("UNPAID");
+  const [isPod, setIsPod] = useState(false);
+  const [podSettled, setPodSettled] = useState(false);
+  const [podItemAmountNgn, setPodItemAmountNgn] = useState(0);
+  const [deliveryFeeNgn, setDeliveryFeeNgn] = useState(0);
+  const [paymentLoaded, setPaymentLoaded] = useState(false);
+
   const [pickup, setPickup] = useState<Coordinate>(fallbackPickup);
   const [dropoff, setDropoff] = useState<Coordinate>(fallbackDropoff);
   const [riderLocation, setRiderLocation] = useState<Coordinate | null>({
@@ -194,40 +242,91 @@ export default function LiveTrackingScreen() {
   const [cancelling, setCancelling] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(210);
 
-  // Hydrate actual PostGIS route + status from Supabase
-  useEffect(() => {
+  // Hydrate route, status, payment state, and drop-off PIN from Supabase
+  const loadDelivery = useCallback(async () => {
     if (!deliveryId) return;
-    let mounted = true;
 
-    const load = async () => {
-      const { data, error } = await supabase
-        .from("deliveries")
-        .select(
-          "status, tracking_code, pickup_pin, pickup_location, dropoff_location"
-        )
-        .eq("id", deliveryId)
-        .maybeSingle();
+    const { data, error } = await supabase
+      .from("deliveries")
+      .select(
+        "status, tracking_code, pickup_pin, dropoff_pin, pickup_location, dropoff_location, payment_method, payment_status, is_pod, pod_settled, pod_item_amount, agreed_delivery_fee, sender_offer_fee"
+      )
+      .eq("id", deliveryId)
+      .maybeSingle();
 
-      if (!mounted || error || !data) return;
+    if (!mountedRef.current || error || !data) return;
 
-      if (data.status) {
-        const nextStatus = String(data.status);
-        statusRef.current = nextStatus;
-        setStatus(nextStatus);
-      }
-      if (data.tracking_code) setTrackingCode(String(data.tracking_code));
-      if (data.pickup_pin) setPickupPin(String(data.pickup_pin));
-      const p = parseLocation(data.pickup_location);
-      const d = parseLocation(data.dropoff_location);
-      if (p) setPickup(p);
-      if (d) setDropoff(d);
-    };
+    const row = data as Record<string, unknown>;
 
-    void load();
-    return () => {
-      mounted = false;
-    };
+    if (row.status) {
+      const nextStatus = String(row.status);
+      statusRef.current = nextStatus;
+      setStatus(nextStatus);
+    }
+    if (row.tracking_code) setTrackingCode(String(row.tracking_code));
+    if (row.pickup_pin) setPickupPin(String(row.pickup_pin));
+
+    const p = parseLocation(row.pickup_location);
+    const d = parseLocation(row.dropoff_location);
+    if (p) setPickup(p);
+    if (d) setDropoff(d);
+
+    const rawMethod = String(row.payment_method ?? "WALLET").toUpperCase() as PaymentMethod;
+    const rawPayStatus = String(row.payment_status ?? "UNPAID").toUpperCase() as PaymentStatus;
+    const nextMethod = VALID_PAYMENT_METHODS.has(rawMethod) ? rawMethod : "WALLET";
+    const nextPayStatus = VALID_PAYMENT_STATUSES.has(rawPayStatus) ? rawPayStatus : "UNPAID";
+    const nextIsPod = Boolean(row.is_pod);
+    const nextPodSettled = Boolean(row.pod_settled);
+
+    setPaymentMethod(nextMethod);
+    setPaymentStatus(nextPayStatus);
+    setIsPod(nextIsPod);
+    setPodSettled(nextPodSettled);
+    setPodItemAmountNgn(parseAmount(row.pod_item_amount, 0));
+    setDeliveryFeeNgn(
+      parseAmount(row.agreed_delivery_fee ?? row.sender_offer_fee, 0)
+    );
+
+    const nextIsPaid =
+      nextPayStatus === "PAID" ||
+      (nextIsPod
+        ? nextPodSettled
+        : !["CARD", "BANK_TRANSFER", "POD_ESCROW"].includes(nextMethod));
+
+    setDropoffPin(nextIsPaid && row.dropoff_pin ? String(row.dropoff_pin) : null);
+    setPaymentLoaded(true);
   }, [deliveryId]);
+
+  useEffect(() => {
+    void loadDelivery();
+  }, [loadDelivery]);
+
+  // Listen for real-time payment, escrow, private PIN, and refund events
+  useDeliveryPaymentSocket({
+    deliveryId,
+    onPaymentConfirmed: () => {
+      setPaymentStatus("PAID");
+      void loadDelivery();
+    },
+    onEscrowSettled: () => {
+      setPodSettled(true);
+      setPaymentStatus("PAID");
+    },
+    onDropoffPinReady: ({ dropoffPin: pin }) => {
+      setPaymentStatus("PAID");
+      setPodSettled(true);
+      setDropoffPin(pin);
+      if (pin) {
+        toast.success("Drop-off PIN ready", "Share it with your recipient.");
+      }
+    },
+    onPaymentUpdated: ({ status: updatedStatus }) => {
+      if (updatedStatus === "UNDERPAID") void loadDelivery();
+    },
+    onRefundUpdated: ({ status: refundStatus }) => {
+      if (refundStatus === "PROCESSED") setPaymentStatus("REFUNDED");
+    },
+  });
 
   useEffect(() => {
     if (!deliveryId) return;
@@ -289,6 +388,16 @@ export default function LiveTrackingScreen() {
       }
     };
   }, [deliveryId]);
+
+  const isPaid = useMemo(() => {
+    if (paymentStatus === "PAID") return true;
+    if (isPod) return podSettled;
+    return !["CARD", "BANK_TRANSFER", "POD_ESCROW"].includes(paymentMethod);
+  }, [paymentStatus, isPod, podSettled, paymentMethod]);
+
+  const amountDueNgn = isPod
+    ? podItemAmountNgn + deliveryFeeNgn
+    : deliveryFeeNgn;
 
   const isHeadingToPickup =
     status === "ASSIGNED" || status === "RIDER_AT_PICKUP";
@@ -456,6 +565,31 @@ export default function LiveTrackingScreen() {
                 {pickupPin}
               </Text>
             </View>
+          </View>
+        ) : null}
+
+        {deliveryId &&
+        paymentLoaded &&
+        status !== "DELIVERED" &&
+        status !== "CANCELLED" ? (
+          <View className="mt-4">
+            <SenderPaymentPinCard
+              deliveryId={deliveryId}
+              trackingCode={trackingCode}
+              amountDueNgn={amountDueNgn}
+              isPaid={isPaid}
+              isPod={isPod}
+              paymentStatus={paymentStatus}
+              dropoffPin={dropoffPin}
+              onPaymentConfirmed={() => {
+                setPaymentStatus("PAID");
+                if (isPod) setPodSettled(true);
+                void loadDelivery();
+              }}
+              onPaymentStateChanged={() => {
+                void loadDelivery();
+              }}
+            />
           </View>
         ) : null}
 

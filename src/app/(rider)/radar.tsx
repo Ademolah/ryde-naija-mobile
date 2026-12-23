@@ -566,7 +566,7 @@ export default function RiderRadarScreen() {
                 <Text className="font-sans text-xs text-slate-secondary mt-1 leading-5">
                   {kycStatus === "REJECTED"
                     ? "Contact Senddly Support or re-submit your documents to start receiving jobs."
-                    : "Your NIN, license, and vehicle details are being reviewed. You can go online once approved."}
+                    : "Your NIN, guarantor, and vehicle details are being reviewed. You can go online once approved."}
                 </Text>
               </View>
             </View>

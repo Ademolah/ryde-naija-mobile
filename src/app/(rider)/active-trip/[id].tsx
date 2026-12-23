@@ -18,27 +18,41 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import {
+  AlertTriangle,
   ArrowLeft,
   Camera,
   CheckCircle2,
+  CreditCard,
   MapPin,
   Navigation,
   Phone,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react-native";
 import { api } from "@/lib/api";
 import { toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
 import { useAuthStore } from "@/store/auth.store";
-// Adjust this path if LiveMap lives in a subfolder (e.g. "@/components/map/LiveMap")
 import { Coordinate, LiveMap } from "@/components/LiveMap";
+import {
+  PaystackCheckoutModal,
+  type PaymentConfirmedPayload,
+} from "@/components/PaystackCheckoutModal";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 
 type TripStage = "pickup" | "in_transit" | "dropoff";
 type CityCode = "LOS" | "ABV" | "PHC";
 type VehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
+type PaymentMethod = "WALLET" | "CARD" | "BANK_TRANSFER" | "POD_ESCROW";
+type PaymentStatus =
+  | "UNPAID"
+  | "PENDING"
+  | "PAID"
+  | "REFUND_PENDING"
+  | "REFUNDED"
+  | "DISPUTED";
 
 interface DeliveryDetails {
   id: string;
@@ -52,11 +66,64 @@ interface DeliveryDetails {
   dropoffAddress?: string;
   recipientName?: string;
   recipientPhone?: string;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  isPod: boolean;
+  podSettled: boolean;
+  podItemAmountNgn: number;
+  deliveryFeeNgn: number;
+  paidAmountNgn: number;
 }
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 const SIGNED_URL_EXPIRY_SECONDS = 60 * 60 * 24 * 7; // 7 days
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
+  "WALLET",
+  "CARD",
+  "BANK_TRANSFER",
+  "POD_ESCROW",
+]);
+const VALID_PAYMENT_STATUSES = new Set<PaymentStatus>([
+  "UNPAID",
+  "PENDING",
+  "PAID",
+  "REFUND_PENDING",
+  "REFUNDED",
+  "DISPUTED",
+]);
+
+function parseAmount(value: unknown, fallback = 0): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
+
+function formatNgn(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return `₦${safe.toLocaleString("en-NG", {
+    minimumFractionDigits: safe % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function isPaymentComplete(d: DeliveryDetails | null): boolean {
+  if (!d) return false;
+  if (d.paymentStatus === "PAID") return true;
+  if (d.isPod) return d.podSettled;
+  return !["CARD", "BANK_TRANSFER", "POD_ESCROW"].includes(d.paymentMethod);
+}
+
+function getAmountDueNgn(d: DeliveryDetails | null): number {
+  if (!d) return 0;
+  return d.isPod ? d.podItemAmountNgn + d.deliveryFeeNgn : d.deliveryFeeNgn;
+}
+
+function getPaymentMethodLabel(d: DeliveryDetails): string {
+  if (d.isPod || d.paymentMethod === "POD_ESCROW") return "Pay on Delivery";
+  if (d.paymentMethod === "BANK_TRANSFER") return "Bank transfer";
+  if (d.paymentMethod === "CARD") return "Card payment";
+  return "Wallet (prepaid)";
+}
 
 function extractErrorMessage(err: unknown, fallback: string): string {
   const axiosData = (
@@ -188,46 +255,77 @@ function mapRowToDetails(
   row: Record<string, unknown>,
   fallbackId: string,
   fallbackCity: CityCode,
-  fallbackVehicle: VehicleClass
+  fallbackVehicle: VehicleClass,
+  prev?: DeliveryDetails | null
 ): DeliveryDetails {
-  const cityRaw = String(row.city_code ?? row.cityCode ?? fallbackCity);
+  const cityRaw = String(row.city_code ?? row.cityCode ?? prev?.cityCode ?? fallbackCity);
   const vehicleRaw = String(
     row.vehicle_class_requested ??
       row.vehicle_class ??
       row.vehicleClassRequested ??
       row.vehicleClass ??
+      prev?.vehicleClass ??
       fallbackVehicle
   );
 
+  const rawMethod = String(
+    row.payment_method ?? row.paymentMethod ?? prev?.paymentMethod ?? "WALLET"
+  ).toUpperCase() as PaymentMethod;
+  const rawPayStatus = String(
+    row.payment_status ?? row.paymentStatus ?? prev?.paymentStatus ?? "UNPAID"
+  ).toUpperCase() as PaymentStatus;
+
+  const isPod =
+    row.is_pod !== undefined
+      ? Boolean(row.is_pod)
+      : row.isPod !== undefined
+        ? Boolean(row.isPod)
+        : (prev?.isPod ?? false);
+
+  const podSettled =
+    row.pod_settled !== undefined
+      ? Boolean(row.pod_settled)
+      : row.podSettled !== undefined
+        ? Boolean(row.podSettled)
+        : (prev?.podSettled ?? false);
+
+  const podItemAmountNgn = parseAmount(
+    row.pod_item_amount ?? row.podItemAmount,
+    prev?.podItemAmountNgn ?? 0
+  );
+
+  const deliveryFeeNgn = parseAmount(
+    row.agreed_delivery_fee ??
+      row.agreedDeliveryFee ??
+      row.sender_offer_fee ??
+      row.senderOfferFee,
+    prev?.deliveryFeeNgn ?? 0
+  );
+
+  const paidAmountKobo = parseAmount(row.paid_amount_kobo, -1);
+  const paidAmountNgn =
+    paidAmountKobo >= 0
+      ? Number((paidAmountKobo / 100).toFixed(2))
+      : (prev?.paidAmountNgn ?? 0);
+
   const pickup =
     parseLocation(row.pickup_location ?? row.pickupLocation) ??
-    toCoord(row.pickup_lat ?? row.pickupLat, row.pickup_lng ?? row.pickupLng);
+    toCoord(row.pickup_lat ?? row.pickupLat, row.pickup_lng ?? row.pickupLng) ??
+    prev?.pickup;
   const dropoff =
     parseLocation(row.dropoff_location ?? row.dropoffLocation) ??
     toCoord(
       row.dropoff_lat ?? row.dropoffLat,
       row.dropoff_lng ?? row.dropoffLng
-    );
-
-  if (__DEV__) {
-    if (row.pickup_location && !pickup) {
-      console.warn(
-        "[ACTIVE_TRIP] could not parse pickup_location:",
-        row.pickup_location
-      );
-    }
-    if (row.dropoff_location && !dropoff) {
-      console.warn(
-        "[ACTIVE_TRIP] could not parse dropoff_location:",
-        row.dropoff_location
-      );
-    }
-  }
+    ) ??
+    prev?.dropoff;
 
   return {
     id: String(row.id ?? fallbackId),
-    status: String(row.status ?? "ASSIGNED"),
-    trackingCode: (row.tracking_code ?? row.trackingCode) as string | undefined,
+    status: String(row.status ?? prev?.status ?? "ASSIGNED"),
+    trackingCode: (row.tracking_code ??
+      row.trackingCode ??
+      prev?.trackingCode) as string | undefined,
     cityCode: (["LOS", "ABV", "PHC"].includes(cityRaw)
       ? cityRaw
       : fallbackCity) as CityCode,
@@ -236,18 +334,27 @@ function mapRowToDetails(
       : fallbackVehicle) as VehicleClass,
     pickup,
     dropoff,
-    pickupAddress: (row.pickup_address ?? row.pickupAddress) as
-      | string
-      | undefined,
-    dropoffAddress: (row.dropoff_address ?? row.dropoffAddress) as
-      | string
-      | undefined,
-    recipientName: (row.recipient_name ?? row.recipientName) as
-      | string
-      | undefined,
-    recipientPhone: (row.recipient_phone ?? row.recipientPhone) as
-      | string
-      | undefined,
+    pickupAddress: (row.pickup_address ??
+      row.pickupAddress ??
+      prev?.pickupAddress) as string | undefined,
+    dropoffAddress: (row.dropoff_address ??
+      row.dropoffAddress ??
+      prev?.dropoffAddress) as string | undefined,
+    recipientName: (row.recipient_name ??
+      row.recipientName ??
+      prev?.recipientName) as string | undefined,
+    recipientPhone: (row.recipient_phone ??
+      row.recipientPhone ??
+      prev?.recipientPhone) as string | undefined,
+    paymentMethod: VALID_PAYMENT_METHODS.has(rawMethod) ? rawMethod : "WALLET",
+    paymentStatus: VALID_PAYMENT_STATUSES.has(rawPayStatus)
+      ? rawPayStatus
+      : "UNPAID",
+    isPod,
+    podSettled,
+    podItemAmountNgn,
+    deliveryFeeNgn,
+    paidAmountNgn,
   };
 }
 
@@ -275,15 +382,49 @@ export default function ActiveTripScreen() {
   const [delivery, setDelivery] = useState<DeliveryDetails | null>(null);
   const [riderLocation, setRiderLocation] = useState<Coordinate | null>(null);
   const [riderHeading, setRiderHeading] = useState<number>(0);
-  const [sheetHeight, setSheetHeight] = useState(290);
+  const [sheetHeight, setSheetHeight] = useState(340);
 
   const [pin, setPin] = useState("");
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
 
-  // Hydrate delivery state from Supabase so reloads mid-trip resume on the right stage
+  const paymentComplete = useMemo(
+    () => isPaymentComplete(delivery),
+    [delivery]
+  );
+  const amountDueNgn = useMemo(() => getAmountDueNgn(delivery), [delivery]);
+  const isDisputed = delivery?.paymentStatus === "DISPUTED";
+
+  const refreshDeliveryFromDb = useCallback(async () => {
+    if (!deliveryId) return null;
+    const { data, error } = await supabase
+      .from("deliveries")
+      .select(
+        "id, status, city_code, vehicle_class_requested, tracking_code, pickup_address, dropoff_address, pickup_location, dropoff_location, recipient_name, recipient_phone, payment_method, payment_status, is_pod, pod_settled, pod_item_amount, agreed_delivery_fee, sender_offer_fee, paid_amount_kobo"
+      )
+      .eq("id", deliveryId)
+      .maybeSingle();
+
+    if (error || !data) return null;
+
+    let mapped: DeliveryDetails | null = null;
+    setDelivery((prev) => {
+      mapped = mapRowToDetails(
+        data as Record<string, unknown>,
+        deliveryId,
+        fallbackCity,
+        fallbackVehicle,
+        prev
+      );
+      return mapped;
+    });
+    return mapped;
+  }, [deliveryId, fallbackCity, fallbackVehicle]);
+
+  // Hydrate delivery state from Supabase so reloads mid-trip resume accurately
   useEffect(() => {
     let mounted = true;
 
@@ -297,7 +438,7 @@ export default function ActiveTripScreen() {
         const { data, error } = await supabase
           .from("deliveries")
           .select(
-            "id, status, city_code, vehicle_class_requested, tracking_code, pickup_address, dropoff_address, pickup_location, dropoff_location, recipient_name, recipient_phone"
+            "id, status, city_code, vehicle_class_requested, tracking_code, pickup_address, dropoff_address, pickup_location, dropoff_location, recipient_name, recipient_phone, payment_method, payment_status, is_pod, pod_settled, pod_item_amount, agreed_delivery_fee, sender_offer_fee, paid_amount_kobo"
           )
           .eq("id", deliveryId)
           .maybeSingle();
@@ -359,7 +500,7 @@ export default function ActiveTripScreen() {
     };
   }, [deliveryId, fallbackCity, fallbackVehicle, router]);
 
-  // Listen for sender cancellation before pickup
+  // Listen for real-time cancellation, payment confirmation, and refund updates
   useEffect(() => {
     if (!deliveryId) return;
     let mounted = true;
@@ -380,12 +521,66 @@ export default function ActiveTripScreen() {
       router.replace("/(rider)/radar");
     };
 
+    const onPaymentConfirmed = (payload: {
+      deliveryId: string;
+      paymentStatus: string;
+      amountNgn: number;
+      channel: string | null;
+      overpaidRefundQueued: boolean;
+    }) => {
+      if (!mounted || payload.deliveryId !== deliveryId) return;
+      setDelivery((prev) =>
+        prev
+          ? {
+              ...prev,
+              paymentStatus: "PAID",
+              podSettled: prev.isPod ? true : prev.podSettled,
+              paidAmountNgn: payload.amountNgn,
+            }
+          : prev
+      );
+      toast.success(
+        "Payment verified",
+        `${formatNgn(payload.amountNgn)} confirmed via Paystack.`
+      );
+    };
+
+    const onPaymentUpdated = (payload: {
+      deliveryId: string;
+      status: string;
+      refundQueued?: boolean;
+    }) => {
+      if (!mounted || payload.deliveryId !== deliveryId) return;
+      if (payload.status === "UNDERPAID") {
+        toast.warning(
+          "Underpayment detected",
+          "Do not release the parcel. Automatic refund queued."
+        );
+      }
+      void refreshDeliveryFromDb();
+    };
+
+    const onRefundUpdated = (payload: { deliveryId: string; status: string }) => {
+      if (!mounted || payload.deliveryId !== deliveryId) return;
+      if (payload.status === "PROCESSED") {
+        setDelivery((prev) =>
+          prev ? { ...prev, paymentStatus: "REFUNDED" } : prev
+        );
+      }
+    };
+
     const attach = async () => {
       const socket = await getSocket();
       if (!mounted) return;
       socketRef = socket;
       socket.off("delivery:cancelled", onCancelled);
       socket.on("delivery:cancelled", onCancelled);
+      socket.off("delivery:payment_confirmed", onPaymentConfirmed);
+      socket.on("delivery:payment_confirmed", onPaymentConfirmed);
+      socket.off("delivery:payment_updated", onPaymentUpdated);
+      socket.on("delivery:payment_updated", onPaymentUpdated);
+      socket.off("delivery:refund_updated", onRefundUpdated);
+      socket.on("delivery:refund_updated", onRefundUpdated);
     };
 
     void attach();
@@ -393,11 +588,14 @@ export default function ActiveTripScreen() {
       mounted = false;
       if (socketRef) {
         socketRef.off("delivery:cancelled", onCancelled);
+        socketRef.off("delivery:payment_confirmed", onPaymentConfirmed);
+        socketRef.off("delivery:payment_updated", onPaymentUpdated);
+        socketRef.off("delivery:refund_updated", onRefundUpdated);
       }
     };
-  }, [deliveryId, router]);
+  }, [deliveryId, refreshDeliveryFromDb, router]);
 
-  // Stream rider GPS to both the local dark map and the backend socket
+  // Stream rider GPS to both local dark map and backend socket
   const cityCode = delivery?.cityCode ?? fallbackCity;
   const vehicleClass = delivery?.vehicleClass ?? fallbackVehicle;
 
@@ -506,6 +704,35 @@ export default function ActiveTripScreen() {
     }
   }, [delivery?.recipientPhone]);
 
+  const handlePaymentConfirmed = useCallback(
+    (payload: PaymentConfirmedPayload) => {
+      setDelivery((prev) =>
+        prev
+          ? {
+              ...prev,
+              paymentStatus: "PAID",
+              podSettled: prev.isPod ? true : prev.podSettled,
+              paidAmountNgn:
+                payload.amountNgn > 0 ? payload.amountNgn : prev.paidAmountNgn,
+            }
+          : prev
+      );
+    },
+    []
+  );
+
+  const handlePaymentStateChanged = useCallback(
+    (status: string) => {
+      if (status === "REFUND_PENDING") {
+        setDelivery((prev) =>
+          prev ? { ...prev, paymentStatus: "REFUND_PENDING" } : prev
+        );
+      }
+      void refreshDeliveryFromDb();
+    },
+    [refreshDeliveryFromDb]
+  );
+
   const handleCapturePhoto = async () => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== "granted") {
@@ -592,6 +819,15 @@ export default function ActiveTripScreen() {
   };
 
   const handleConfirm = async () => {
+    if (stage === "dropoff" && !paymentComplete) {
+      toast.warning(
+        "Payment required",
+        "Collect and verify payment before completing drop-off."
+      );
+      if (!isDisputed) setPaymentModalOpen(true);
+      return;
+    }
+
     if (pin.trim().length !== 4) {
       toast.warning("Invalid PIN", "Enter the 4-digit code.");
       return;
@@ -615,25 +851,15 @@ export default function ActiveTripScreen() {
 
         const returned = res?.data?.data as Record<string, unknown> | undefined;
         if (returned && deliveryId) {
-          setDelivery((prev) => {
-            const parsed = mapRowToDetails(
+          setDelivery((prev) =>
+            mapRowToDetails(
               returned,
               deliveryId,
               prev?.cityCode ?? fallbackCity,
-              prev?.vehicleClass ?? fallbackVehicle
-            );
-            return {
-              ...prev,
-              ...parsed,
-              pickup: parsed.pickup ?? prev?.pickup,
-              dropoff: parsed.dropoff ?? prev?.dropoff,
-              pickupAddress: parsed.pickupAddress ?? prev?.pickupAddress,
-              dropoffAddress: parsed.dropoffAddress ?? prev?.dropoffAddress,
-              recipientName: parsed.recipientName ?? prev?.recipientName,
-              recipientPhone: parsed.recipientPhone ?? prev?.recipientPhone,
-              trackingCode: parsed.trackingCode ?? prev?.trackingCode,
-            };
-          });
+              prev?.vehicleClass ?? fallbackVehicle,
+              prev
+            )
+          );
         }
 
         setPin("");
@@ -664,6 +890,17 @@ export default function ActiveTripScreen() {
         router.replace("/(rider)/earnings");
       }
     } catch (err: unknown) {
+      const httpStatus = (err as { response?: { status?: number } })?.response
+        ?.status;
+      if (httpStatus === 402 && stage === "dropoff") {
+        await refreshDeliveryFromDb();
+        toast.warning(
+          "Payment not confirmed",
+          "Complete payment inside Senddly before finishing handover."
+        );
+        setPaymentModalOpen(true);
+        return;
+      }
       toast.error(
         "Verification failed",
         extractErrorMessage(err, "Could not verify PIN.")
@@ -682,7 +919,7 @@ export default function ActiveTripScreen() {
     );
   }
 
-  // Stage 2: Full-bleed inDrive-style dark navigation map
+  // Stage 2: Full-bleed dark navigation map
   if (stage === "in_transit") {
     return (
       <View style={styles.mapScreen}>
@@ -729,12 +966,7 @@ export default function ActiveTripScreen() {
 
         {/* Floating ETA Callout Pill */}
         {etaPillText ? (
-          <View
-            style={[
-              styles.etaBadge,
-              { bottom: sheetHeight + 16 },
-            ]}
-          >
+          <View style={[styles.etaBadge, { bottom: sheetHeight + 16 }]}>
             <MapPin size={13} color="#10B981" strokeWidth={2.4} />
             <Text style={styles.etaBadgeText}>{etaPillText}</Text>
           </View>
@@ -759,6 +991,45 @@ export default function ActiveTripScreen() {
           <Text style={styles.sheetAddress} numberOfLines={2}>
             {delivery?.dropoffAddress ?? "Proceed to the drop-off location"}
           </Text>
+
+          {/* Compact Payment Status / Collect Strip */}
+          {delivery ? (
+            paymentComplete ? (
+              <View style={styles.darkPaidStrip}>
+                <ShieldCheck size={15} color="#10B981" strokeWidth={2.3} />
+                <Text style={styles.darkPaidText} numberOfLines={1}>
+                  Payment verified
+                  {delivery.paidAmountNgn > 0
+                    ? ` · ${formatNgn(delivery.paidAmountNgn)}`
+                    : ""}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.darkPayCard}>
+                <View style={{ flex: 1, paddingRight: 10 }}>
+                  <Text style={styles.darkPayEyebrow} numberOfLines={1}>
+                    {getPaymentMethodLabel(delivery)}
+                  </Text>
+                  <Text style={styles.darkPayAmount}>
+                    {formatNgn(amountDueNgn)} due
+                  </Text>
+                </View>
+                <Pressable
+                  disabled={isDisputed}
+                  onPress={() => setPaymentModalOpen(true)}
+                  style={[
+                    styles.darkPayBtn,
+                    isDisputed && { opacity: 0.5 },
+                  ]}
+                >
+                  <CreditCard size={14} color="#0B0F19" strokeWidth={2.3} />
+                  <Text style={styles.darkPayBtnText}>
+                    {isDisputed ? "Disputed" : "Make payment here"}
+                  </Text>
+                </Pressable>
+              </View>
+            )
+          ) : null}
 
           {/* Recipient Card */}
           <View style={styles.recipientCard}>
@@ -802,6 +1073,17 @@ export default function ActiveTripScreen() {
             </Pressable>
           </View>
         </View>
+
+        {deliveryId ? (
+          <PaystackCheckoutModal
+            visible={paymentModalOpen}
+            deliveryId={deliveryId}
+            trackingCode={delivery?.trackingCode}
+            onClose={() => setPaymentModalOpen(false)}
+            onPaymentConfirmed={handlePaymentConfirmed}
+            onPaymentStateChanged={handlePaymentStateChanged}
+          />
+        ) : null}
       </View>
     );
   }
@@ -830,11 +1112,89 @@ export default function ActiveTripScreen() {
         <Text className="font-bold text-2xl tracking-tight text-obsidian">
           {stage === "pickup" ? "Confirm pickup" : "Confirm drop-off"}
         </Text>
-        <Text className="font-sans text-sm text-slate-secondary mt-1.5 mb-8 leading-5">
+        <Text className="font-sans text-sm text-slate-secondary mt-1.5 mb-6 leading-5">
           {stage === "pickup"
             ? "Ask the sender for their 4-digit pickup code and take a photo of the package to begin."
-            : "Ask the recipient for their 4-digit delivery code and snap a handover photo."}
+            : "Verify payment first, then collect the recipient's 4-digit delivery code and handover photo."}
         </Text>
+
+        {/* Drop-off Payment Gate Card */}
+        {stage === "dropoff" && delivery ? (
+          paymentComplete ? (
+            <View style={styles.lightPaidCard}>
+              <View style={styles.lightPaidIcon}>
+                <ShieldCheck size={20} color="#059669" strokeWidth={2.3} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.lightPaidTitle}>
+                  Payment verified
+                  {delivery.paidAmountNgn > 0
+                    ? ` · ${formatNgn(delivery.paidAmountNgn)}`
+                    : ""}
+                </Text>
+                <Text style={styles.lightPaidSub}>
+                  Safe to collect the 4-digit delivery PIN and hand over the
+                  package.
+                </Text>
+              </View>
+            </View>
+          ) : (
+            <View style={styles.lightDueCard}>
+              <View style={styles.lightDueHeader}>
+                <View style={styles.lightDueTag}>
+                  <AlertTriangle size={13} color="#B45309" strokeWidth={2.3} />
+                  <Text style={styles.lightDueTagText}>
+                    {delivery.paymentStatus === "REFUND_PENDING"
+                      ? "Refund pending"
+                      : delivery.paymentStatus === "REFUNDED"
+                        ? "Previously refunded"
+                        : delivery.paymentStatus === "DISPUTED"
+                          ? "Payment disputed"
+                          : "Payment required before handover"}
+                  </Text>
+                </View>
+                <Text style={styles.lightDueMethod}>
+                  {getPaymentMethodLabel(delivery)}
+                </Text>
+              </View>
+
+              <Text style={styles.lightDueAmount}>
+                {formatNgn(amountDueNgn)}
+              </Text>
+
+              {delivery.isPod && delivery.podItemAmountNgn > 0 ? (
+                <Text style={styles.lightDueBreakdown}>
+                  Item {formatNgn(delivery.podItemAmountNgn)} + Delivery fee{" "}
+                  {formatNgn(delivery.deliveryFeeNgn)}
+                </Text>
+              ) : (
+                <Text style={styles.lightDueBreakdown}>
+                  Delivery fee due before package release
+                </Text>
+              )}
+
+              <Text style={styles.lightDueWarn}>
+                Do not accept bank alert screenshots. Collect payment inside
+                Senddly so Paystack confirms it instantly.
+              </Text>
+
+              <Pressable
+                disabled={isDisputed}
+                onPress={() => setPaymentModalOpen(true)}
+                style={[styles.collectBtn, isDisputed && { opacity: 0.5 }]}
+              >
+                <CreditCard size={17} color="#FFFFFF" strokeWidth={2.3} />
+                <Text style={styles.collectBtnText}>
+                  {isDisputed
+                    ? "Contact support — disputed"
+                    : delivery.paymentStatus === "PENDING"
+                      ? "Resume / verify payment"
+                      : "Make payment here"}
+                </Text>
+              </Pressable>
+            </View>
+          )
+        ) : null}
 
         <View className="gap-5 mb-8">
           <Input
@@ -899,12 +1259,34 @@ export default function ActiveTripScreen() {
         </View>
 
         <Button
-          label={stage === "pickup" ? "Start delivery" : "Complete delivery"}
+          label={
+            stage === "pickup"
+              ? "Start delivery"
+              : paymentComplete
+                ? "Complete delivery"
+                : "Verify payment to complete"
+          }
           loading={loading}
-          disabled={uploading || !photoUrl || pin.trim().length !== 4}
+          disabled={
+            uploading ||
+            !photoUrl ||
+            pin.trim().length !== 4 ||
+            (stage === "dropoff" && !paymentComplete)
+          }
           onPress={handleConfirm}
         />
       </ScrollView>
+
+      {deliveryId ? (
+        <PaystackCheckoutModal
+          visible={paymentModalOpen}
+          deliveryId={deliveryId}
+          trackingCode={delivery?.trackingCode}
+          onClose={() => setPaymentModalOpen(false)}
+          onPaymentConfirmed={handlePaymentConfirmed}
+          onPaymentStateChanged={handlePaymentStateChanged}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }
@@ -1014,8 +1396,62 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "700",
     marginTop: 2,
-    marginBottom: 14,
+    marginBottom: 12,
     lineHeight: 24,
+  },
+  darkPaidStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    backgroundColor: "rgba(16, 185, 129, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(16, 185, 129, 0.3)",
+    marginBottom: 12,
+  },
+  darkPaidText: {
+    color: "#A7F3D0",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  darkPayCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    backgroundColor: "rgba(245, 158, 11, 0.12)",
+    borderWidth: 1,
+    borderColor: "rgba(245, 158, 11, 0.34)",
+    marginBottom: 12,
+  },
+  darkPayEyebrow: {
+    color: "#FCD34D",
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  darkPayAmount: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "800",
+    marginTop: 1,
+  },
+  darkPayBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: "#FBBF24",
+  },
+  darkPayBtnText: {
+    color: "#0B0F19",
+    fontSize: 12,
+    fontWeight: "700",
   },
   recipientCard: {
     flexDirection: "row",
@@ -1086,6 +1522,102 @@ const styles = StyleSheet.create({
     backgroundColor: "#059669",
   },
   arrivedButtonText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  lightPaidCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
+    marginBottom: 20,
+  },
+  lightPaidIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "#D1FAE5",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  lightPaidTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#065F46",
+  },
+  lightPaidSub: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: "#047857",
+    marginTop: 2,
+  },
+  lightDueCard: {
+    padding: 16,
+    borderRadius: 18,
+    backgroundColor: "#FFFBEB",
+    borderWidth: 1,
+    borderColor: "#FDE68A",
+    marginBottom: 20,
+  },
+  lightDueHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    marginBottom: 8,
+  },
+  lightDueTag: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: "#FEF3C7",
+  },
+  lightDueTagText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#92400E",
+  },
+  lightDueMethod: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#78350F",
+  },
+  lightDueAmount: {
+    fontSize: 28,
+    fontWeight: "800",
+    color: "#0B0F19",
+    letterSpacing: -0.5,
+  },
+  lightDueBreakdown: {
+    fontSize: 12,
+    color: "#78350F",
+    marginTop: 2,
+  },
+  lightDueWarn: {
+    fontSize: 11,
+    lineHeight: 16,
+    color: "#92400E",
+    marginTop: 10,
+    marginBottom: 14,
+  },
+  collectBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    height: 46,
+    borderRadius: 12,
+    backgroundColor: "#0B0F19",
+  },
+  collectBtnText: {
     color: "#FFFFFF",
     fontSize: 14,
     fontWeight: "700",

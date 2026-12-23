@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -63,22 +62,16 @@ export default function VerifyNinScreen() {
 
       const refreshed = await fetchMe();
 
-      Alert.alert(
-        "Identity verified",
-        isRider
-          ? "Your NIN is verified. Next, register your vehicle and license."
-          : isFleetOwner
-            ? "Your NIN has been verified for your fleet account."
-            : isBusiness
-              ? "Your account has been upgraded to Tier 2 Merchant."
-              : "Your account has been upgraded to Tier 2.",
-        [
-          {
-            text: "Continue",
-            onPress: () => navigateNext(refreshed),
-          },
-        ]
-      );
+      const successMessage = isRider
+        ? "Your NIN is verified. Next, add your vehicle and guarantor details."
+        : isFleetOwner
+          ? "Your NIN has been verified for your fleet account."
+          : isBusiness
+            ? "Your account has been upgraded to Tier 2 Merchant."
+            : "Your account has been upgraded to Tier 2.";
+
+      toast.success("Identity verified", successMessage);
+      navigateNext(refreshed);
     } catch (err: unknown) {
       const apiMessage =
         (err as { response?: { data?: { message?: string } } })?.response?.data
