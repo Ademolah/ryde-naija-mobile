@@ -288,10 +288,7 @@ export default function LiveTrackingScreen() {
     );
 
     const nextIsPaid =
-      nextPayStatus === "PAID" ||
-      (nextIsPod
-        ? nextPodSettled
-        : !["CARD", "BANK_TRANSFER", "POD_ESCROW"].includes(nextMethod));
+      nextPayStatus === "PAID" || (nextIsPod && nextPodSettled);
 
     setDropoffPin(nextIsPaid && row.dropoff_pin ? String(row.dropoff_pin) : null);
     setPaymentLoaded(true);
@@ -301,37 +298,72 @@ export default function LiveTrackingScreen() {
     void loadDelivery();
   }, [loadDelivery]);
 
-  // Listen for real-time payment, escrow, private PIN, and refund events
-  useDeliveryPaymentSocket({
-    deliveryId,
-    onPaymentConfirmed: () => {
+  const isPodRef = useRef(false);
+  useEffect(() => {
+    isPodRef.current = isPod;
+  }, [isPod]);
+
+  const handlePaymentConfirmed = useCallback(() => {
+    setPaymentStatus("PAID");
+    if (isPodRef.current) setPodSettled(true);
+    void loadDelivery();
+  }, [loadDelivery]);
+
+  const handleEscrowSettled = useCallback(() => {
+    setPodSettled(true);
+    setPaymentStatus("PAID");
+  }, []);
+
+  const handleDropoffPinReady = useCallback(
+    ({ dropoffPin: pin }: { dropoffPin?: string | null }) => {
       setPaymentStatus("PAID");
-      void loadDelivery();
-    },
-    onEscrowSettled: () => {
       setPodSettled(true);
-      setPaymentStatus("PAID");
-    },
-    onDropoffPinReady: ({ dropoffPin: pin }) => {
-      setPaymentStatus("PAID");
-      setPodSettled(true);
-      setDropoffPin(pin);
+      setDropoffPin(pin ?? null);
       if (pin) {
         toast.success("Drop-off PIN ready", "Share it with your recipient.");
       }
     },
-    onPaymentUpdated: ({ status: updatedStatus }) => {
+    []
+  );
+
+  const handlePaymentUpdated = useCallback(
+    ({ status: updatedStatus }: { status: string }) => {
       if (updatedStatus === "UNDERPAID") void loadDelivery();
     },
-    onRefundUpdated: ({ status: refundStatus }) => {
+    [loadDelivery]
+  );
+
+  const handleRefundUpdated = useCallback(
+    ({ status: refundStatus }: { status: string }) => {
       if (refundStatus === "PROCESSED") setPaymentStatus("REFUNDED");
     },
+    []
+  );
+
+  const handlePaymentStateChanged = useCallback(() => {
+    void loadDelivery();
+  }, [loadDelivery]);
+
+  // Listen for real-time payment, escrow, private PIN, and refund events
+  useDeliveryPaymentSocket({
+    deliveryId,
+    onPaymentConfirmed: handlePaymentConfirmed,
+    onEscrowSettled: handleEscrowSettled,
+    onDropoffPinReady: handleDropoffPinReady,
+    onPaymentUpdated: handlePaymentUpdated,
+    onRefundUpdated: handleRefundUpdated,
   });
 
   useEffect(() => {
     if (!deliveryId) return;
     let active = true;
     let socketRef: Awaited<ReturnType<typeof getSocket>> | null = null;
+
+    const joinRoom = () => {
+      if (socketRef && active) {
+        socketRef.emit("delivery:room:join", deliveryId);
+      }
+    };
 
     const onTelemetry = (payload: {
       deliveryId: string;
@@ -372,7 +404,9 @@ export default function LiveTrackingScreen() {
       if (!active) return;
       socketRef = socket;
 
-      socket.emit("delivery:room:join", deliveryId);
+      joinRoom();
+      socket.off("connect", joinRoom);
+      socket.on("connect", joinRoom);
       socket.off("delivery:courier_telemetry", onTelemetry);
       socket.on("delivery:courier_telemetry", onTelemetry);
       socket.off("delivery:status_changed", onStatusChanged);
@@ -383,6 +417,7 @@ export default function LiveTrackingScreen() {
     return () => {
       active = false;
       if (socketRef) {
+        socketRef.off("connect", joinRoom);
         socketRef.off("delivery:courier_telemetry", onTelemetry);
         socketRef.off("delivery:status_changed", onStatusChanged);
       }
@@ -391,9 +426,8 @@ export default function LiveTrackingScreen() {
 
   const isPaid = useMemo(() => {
     if (paymentStatus === "PAID") return true;
-    if (isPod) return podSettled;
-    return !["CARD", "BANK_TRANSFER", "POD_ESCROW"].includes(paymentMethod);
-  }, [paymentStatus, isPod, podSettled, paymentMethod]);
+    return isPod && podSettled;
+  }, [paymentStatus, isPod, podSettled]);
 
   const amountDueNgn = isPod
     ? podItemAmountNgn + deliveryFeeNgn
@@ -581,14 +615,8 @@ export default function LiveTrackingScreen() {
               isPod={isPod}
               paymentStatus={paymentStatus}
               dropoffPin={dropoffPin}
-              onPaymentConfirmed={() => {
-                setPaymentStatus("PAID");
-                if (isPod) setPodSettled(true);
-                void loadDelivery();
-              }}
-              onPaymentStateChanged={() => {
-                void loadDelivery();
-              }}
+              onPaymentConfirmed={handlePaymentConfirmed}
+              onPaymentStateChanged={handlePaymentStateChanged}
             />
           </View>
         ) : null}

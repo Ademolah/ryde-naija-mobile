@@ -109,8 +109,7 @@ function formatNgn(amount: number): string {
 function isPaymentComplete(d: DeliveryDetails | null): boolean {
   if (!d) return false;
   if (d.paymentStatus === "PAID") return true;
-  if (d.isPod) return d.podSettled;
-  return !["CARD", "BANK_TRANSFER", "POD_ESCROW"].includes(d.paymentMethod);
+  return d.isPod && d.podSettled;
 }
 
 function getAmountDueNgn(d: DeliveryDetails | null): number {
@@ -506,6 +505,12 @@ export default function ActiveTripScreen() {
     let mounted = true;
     let socketRef: Awaited<ReturnType<typeof getSocket>> | null = null;
 
+    const joinRoom = () => {
+      if (socketRef && mounted) {
+        socketRef.emit("delivery:room:join", deliveryId);
+      }
+    };
+
     const onCancelled = (payload: {
       deliveryId: string;
       trackingCode?: string;
@@ -573,6 +578,9 @@ export default function ActiveTripScreen() {
       const socket = await getSocket();
       if (!mounted) return;
       socketRef = socket;
+      joinRoom();
+      socket.off("connect", joinRoom);
+      socket.on("connect", joinRoom);
       socket.off("delivery:cancelled", onCancelled);
       socket.on("delivery:cancelled", onCancelled);
       socket.off("delivery:payment_confirmed", onPaymentConfirmed);
@@ -587,6 +595,7 @@ export default function ActiveTripScreen() {
     return () => {
       mounted = false;
       if (socketRef) {
+        socketRef.off("connect", joinRoom);
         socketRef.off("delivery:cancelled", onCancelled);
         socketRef.off("delivery:payment_confirmed", onPaymentConfirmed);
         socketRef.off("delivery:payment_updated", onPaymentUpdated);
@@ -703,6 +712,10 @@ export default function ActiveTripScreen() {
       toast.error("Could not place call", raw);
     }
   }, [delivery?.recipientPhone]);
+
+  const handleClosePaymentModal = useCallback(() => {
+    setPaymentModalOpen(false);
+  }, []);
 
   const handlePaymentConfirmed = useCallback(
     (payload: PaymentConfirmedPayload) => {
@@ -1079,7 +1092,7 @@ export default function ActiveTripScreen() {
             visible={paymentModalOpen}
             deliveryId={deliveryId}
             trackingCode={delivery?.trackingCode}
-            onClose={() => setPaymentModalOpen(false)}
+            onClose={handleClosePaymentModal}
             onPaymentConfirmed={handlePaymentConfirmed}
             onPaymentStateChanged={handlePaymentStateChanged}
           />
@@ -1282,7 +1295,7 @@ export default function ActiveTripScreen() {
           visible={paymentModalOpen}
           deliveryId={deliveryId}
           trackingCode={delivery?.trackingCode}
-          onClose={() => setPaymentModalOpen(false)}
+          onClose={handleClosePaymentModal}
           onPaymentConfirmed={handlePaymentConfirmed}
           onPaymentStateChanged={handlePaymentStateChanged}
         />

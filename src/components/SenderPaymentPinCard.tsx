@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   AlertTriangle,
@@ -50,6 +50,31 @@ export function SenderPaymentPinCard({
   onPaymentStateChanged,
 }: SenderPaymentPinCardProps) {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  const onConfirmedRef = useRef(onPaymentConfirmed);
+  const onStateChangedRef = useRef(onPaymentStateChanged);
+
+  useEffect(() => {
+    onConfirmedRef.current = onPaymentConfirmed;
+    onStateChangedRef.current = onPaymentStateChanged;
+  }, [onPaymentConfirmed, onPaymentStateChanged]);
+
+  const handleClose = useCallback(() => {
+    setCheckoutOpen(false);
+  }, []);
+
+  const handlePaymentConfirmed = useCallback(
+    (payload: PaymentConfirmedPayload) => {
+      // To skip the in-modal receipt and jump straight to the PIN card, uncomment:
+      // setCheckoutOpen(false);
+      onConfirmedRef.current(payload);
+    },
+    []
+  );
+
+  const handlePaymentStateChanged = useCallback((status: string) => {
+    onStateChangedRef.current?.(status);
+  }, []);
 
   const isDisputed = paymentStatus === "DISPUTED";
   const isRefundState =
@@ -130,11 +155,9 @@ export function SenderPaymentPinCard({
         visible={checkoutOpen}
         deliveryId={deliveryId}
         trackingCode={trackingCode}
-        onClose={() => setCheckoutOpen(false)}
-        onPaymentConfirmed={(payload) => {
-          onPaymentConfirmed(payload);
-        }}
-        onPaymentStateChanged={onPaymentStateChanged}
+        onClose={handleClose}
+        onPaymentConfirmed={handlePaymentConfirmed}
+        onPaymentStateChanged={handlePaymentStateChanged}
       />
     </>
   );
@@ -149,16 +172,8 @@ const styles = StyleSheet.create({
     borderColor: "#A7F3D0",
     gap: 12,
   },
-  paidHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  paidTitle: {
-    fontSize: 14,
-    fontWeight: "700",
-    color: "#065F46",
-  },
+  paidHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
+  paidTitle: { fontSize: 14, fontWeight: "700", color: "#065F46" },
   pinBox: {
     backgroundColor: "#FFFFFF",
     borderRadius: 14,
@@ -181,15 +196,8 @@ const styles = StyleSheet.create({
     marginTop: 4,
     letterSpacing: 2,
   },
-  waitPinRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 7,
-  },
-  waitPinText: {
-    fontSize: 12,
-    color: "#047857",
-  },
+  waitPinRow: { flexDirection: "row", alignItems: "center", gap: 7 },
+  waitPinText: { fontSize: 12, color: "#047857" },
   pendingCard: {
     padding: 16,
     borderRadius: 18,
@@ -213,21 +221,9 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: "#FEF3C7",
   },
-  lockBadgeText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#92400E",
-  },
-  amountText: {
-    fontSize: 17,
-    fontWeight: "800",
-    color: "#0B0F19",
-  },
-  pendingDesc: {
-    fontSize: 12,
-    lineHeight: 17,
-    color: "#78350F",
-  },
+  lockBadgeText: { fontSize: 11, fontWeight: "700", color: "#92400E" },
+  amountText: { fontSize: 17, fontWeight: "800", color: "#0B0F19" },
+  pendingDesc: { fontSize: 12, lineHeight: 17, color: "#78350F" },
   payBtn: {
     marginTop: 4,
     height: 46,
@@ -238,9 +234,5 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  payBtnText: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "700",
-  },
+  payBtnText: { color: "#FFFFFF", fontSize: 14, fontWeight: "700" },
 });

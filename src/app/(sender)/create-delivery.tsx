@@ -119,7 +119,7 @@ export default function CreateDeliveryScreen() {
           packageDescription: packageDescription.trim() || undefined,
           distanceKm,
           senderOfferFee: offerFee,
-          paymentMethod: "WALLET",
+          paymentMethod: "CARD",
           isPod: false,
           pickupLat: 6.4474,
           pickupLng: 3.4723,

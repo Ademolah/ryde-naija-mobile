@@ -4,6 +4,7 @@ import {
   Animated,
   Easing,
   Linking,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -11,19 +12,25 @@ import {
   Text,
   View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+} from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import {
   ArrowRight,
   Bike,
   Car,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   LogOut,
   Package,
   Phone,
   RefreshCw,
+  Settings,
   Truck,
+  X,
 } from "lucide-react-native";
 import { useAuthStore } from "@/store/auth.store";
 import { supabase } from "@/lib/supabase";
@@ -85,6 +92,8 @@ function getStatusMeta(status: string): {
   label: string;
   dotColor: string;
   textColor: string;
+  bgColor: string;
+  borderColor: string;
   actionLabel?: string;
 } {
   switch (status) {
@@ -93,6 +102,8 @@ function getStatusMeta(status: string): {
         label: "Finding rider",
         dotColor: "#D97706",
         textColor: "#92400E",
+        bgColor: "#FFFBEB",
+        borderColor: "#FDE68A",
         actionLabel: "Review offers",
       };
     case "ASSIGNED":
@@ -100,6 +111,8 @@ function getStatusMeta(status: string): {
         label: "Rider assigned",
         dotColor: "#059669",
         textColor: "#047857",
+        bgColor: "#ECFDF5",
+        borderColor: "#A7F3D0",
         actionLabel: "Track rider",
       };
     case "RIDER_AT_PICKUP":
@@ -107,6 +120,8 @@ function getStatusMeta(status: string): {
         label: "At pickup",
         dotColor: "#059669",
         textColor: "#047857",
+        bgColor: "#ECFDF5",
+        borderColor: "#A7F3D0",
         actionLabel: "Share PIN",
       };
     case "PICKED_UP":
@@ -114,6 +129,8 @@ function getStatusMeta(status: string): {
         label: "Picked up",
         dotColor: "#059669",
         textColor: "#047857",
+        bgColor: "#ECFDF5",
+        borderColor: "#A7F3D0",
         actionLabel: "Track live",
       };
     case "IN_TRANSIT":
@@ -121,6 +138,8 @@ function getStatusMeta(status: string): {
         label: "In transit",
         dotColor: "#059669",
         textColor: "#047857",
+        bgColor: "#ECFDF5",
+        borderColor: "#A7F3D0",
         actionLabel: "Track live",
       };
     case "RIDER_AT_DROPOFF":
@@ -128,6 +147,8 @@ function getStatusMeta(status: string): {
         label: "At drop-off",
         dotColor: "#059669",
         textColor: "#047857",
+        bgColor: "#ECFDF5",
+        borderColor: "#A7F3D0",
         actionLabel: "Track live",
       };
     case "DELIVERED":
@@ -135,19 +156,39 @@ function getStatusMeta(status: string): {
         label: "Delivered",
         dotColor: "#059669",
         textColor: "#047857",
+        bgColor: "#ECFDF5",
+        borderColor: "#A7F3D0",
       };
     case "CANCELLED":
       return {
         label: "Cancelled",
         dotColor: "#94A3B8",
         textColor: "#64748B",
+        bgColor: "#F1F5F9",
+        borderColor: "#E2E8F0",
       };
     default:
       return {
         label: status.replace(/_/g, " "),
         dotColor: "#94A3B8",
         textColor: "#64748B",
+        bgColor: "#F1F5F9",
+        borderColor: "#E2E8F0",
       };
+  }
+}
+
+function getVehicleMeta(vehicleClass: string | null): {
+  label: string;
+  icon: typeof Bike;
+} {
+  switch (vehicleClass) {
+    case "MINI_VAN":
+      return { label: "Van", icon: Car };
+    case "TRUCK":
+      return { label: "Truck", icon: Truck };
+    default:
+      return { label: "Bike", icon: Bike };
   }
 }
 
@@ -203,12 +244,6 @@ function formatNaira(amount: number): string {
   return `₦${Math.round(amount).toLocaleString("en-NG")}`;
 }
 
-function formatVehicleLabel(vehicleClass: string | null): string {
-  if (vehicleClass === "MINI_VAN") return "Van";
-  if (vehicleClass === "TRUCK") return "Truck";
-  return "Bike";
-}
-
 function formatPhoneDisplay(phone: string): string {
   const trimmed = phone.trim();
   const digits = trimmed.replace(/\D/g, "");
@@ -230,10 +265,10 @@ function toTelHref(phone: string): string | null {
   return `tel:${hasPlus ? "+" : ""}${digits}`;
 }
 
-function getInitials(name: string | null): string {
-  if (!name) return "R";
+function getInitials(name: string | null | undefined, fallback = "R"): string {
+  if (!name) return fallback;
   const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "R";
+  if (parts.length === 0) return fallback;
   return parts
     .slice(0, 2)
     .map((p) => p[0]?.toUpperCase() ?? "")
@@ -269,21 +304,40 @@ function getTimestamp(item: DeliveryListItem): string | null {
   );
 }
 
-function LiveDot({ color }: { color: string }) {
-  const pulse = useRef(new Animated.Value(0)).current;
+function VehicleBadge({
+  vehicleClass,
+  bgColor,
+  borderColor,
+  iconColor,
+  size = "md",
+  pulse = false,
+}: {
+  vehicleClass: string | null;
+  bgColor: string;
+  borderColor: string;
+  iconColor: string;
+  size?: "sm" | "md";
+  pulse?: boolean;
+}) {
+  const { icon: Icon } = getVehicleMeta(vehicleClass);
+  const pulseAnim = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
+    if (!pulse) {
+      pulseAnim.setValue(0);
+      return;
+    }
     const loop = Animated.loop(
       Animated.sequence([
-        Animated.timing(pulse, {
+        Animated.timing(pulseAnim, {
           toValue: 1,
-          duration: 950,
+          duration: 1100,
           easing: Easing.out(Easing.ease),
           useNativeDriver: true,
         }),
-        Animated.timing(pulse, {
+        Animated.timing(pulseAnim, {
           toValue: 0,
-          duration: 950,
+          duration: 1100,
           easing: Easing.in(Easing.ease),
           useNativeDriver: true,
         }),
@@ -291,31 +345,56 @@ function LiveDot({ color }: { color: string }) {
     );
     loop.start();
     return () => loop.stop();
-  }, [pulse]);
+  }, [pulse, pulseAnim]);
+
+  const dim = size === "sm" ? 32 : 36;
+  const radius = size === "sm" ? 10 : 12;
+  const iconSize = size === "sm" ? 16 : 18;
 
   return (
-    <View style={styles.pulseWrap}>
-      <Animated.View
+    <View
+      style={[
+        styles.vehicleBadgeWrap,
+        { width: dim, height: dim },
+      ]}
+    >
+      {pulse ? (
+        <Animated.View
+          style={[
+            styles.vehiclePulseHalo,
+            {
+              borderRadius: radius,
+              borderColor: iconColor,
+              opacity: pulseAnim.interpolate({
+                inputRange: [0, 1],
+                outputRange: [0.4, 0],
+              }),
+              transform: [
+                {
+                  scale: pulseAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [1, 1.24],
+                  }),
+                },
+              ],
+            },
+          ]}
+        />
+      ) : null}
+      <View
         style={[
-          styles.pulseRing,
+          styles.vehicleBadgeBox,
           {
-            backgroundColor: color,
-            opacity: pulse.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0.45, 0],
-            }),
-            transform: [
-              {
-                scale: pulse.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: [1, 2.2],
-                }),
-              },
-            ],
+            width: dim,
+            height: dim,
+            borderRadius: radius,
+            backgroundColor: bgColor,
+            borderColor,
           },
         ]}
-      />
-      <View style={[styles.pulseCore, { backgroundColor: color }]} />
+      >
+        <Icon size={iconSize} color={iconColor} strokeWidth={2} />
+      </View>
     </View>
   );
 }
@@ -330,6 +409,7 @@ function ActiveDeliveryTicket({
   onCall: (phone: string) => void;
 }) {
   const meta = getStatusMeta(item.status);
+  const vehicleMeta = getVehicleMeta(item.vehicle_class_requested);
   const displayFee = item.agreed_delivery_fee ?? item.sender_offer_fee;
   const showPickupPin =
     (item.status === "ASSIGNED" || item.status === "RIDER_AT_PICKUP") &&
@@ -344,27 +424,40 @@ function ActiveDeliveryTicket({
       style={styles.activeTicket}
       className="bg-surface rounded-2xl overflow-hidden active:opacity-95"
     >
-      {/* Subtle 3px status bar on top-left accent edge */}
+      {/* Subtle 3.5px status bar on left edge */}
       <View
         style={[styles.activeAccentRail, { backgroundColor: meta.dotColor }]}
       />
 
       <View className="pl-5 pr-4 pt-4 pb-3.5">
-        {/* Status + Price */}
-        <View className="flex-row items-center justify-between mb-3.5">
-          <View className="flex-row items-center gap-2">
-            <LiveDot color={meta.dotColor} />
-            <Text
-              style={{ color: meta.textColor }}
-              className="font-semibold text-[13px] tracking-tight"
-            >
-              {meta.label}
-            </Text>
-            {timestamp ? (
-              <Text className="font-sans text-xs text-slate-secondary">
-                · {timestamp}
+        {/* Vehicle Icon + Status + Price */}
+        <View className="flex-row items-center justify-between gap-3 mb-3.5">
+          <View className="flex-row items-center gap-2.5 flex-1 min-w-0">
+            <VehicleBadge
+              vehicleClass={item.vehicle_class_requested}
+              bgColor={meta.bgColor}
+              borderColor={meta.borderColor}
+              iconColor={meta.dotColor}
+              size="sm"
+              pulse
+            />
+            <View className="flex-1 min-w-0">
+              <Text
+                style={{ color: meta.textColor }}
+                numberOfLines={1}
+                className="font-semibold text-[13px] tracking-tight"
+              >
+                {meta.label}
               </Text>
-            ) : null}
+              <Text
+                numberOfLines={1}
+                className="font-sans text-[11px] text-slate-secondary mt-0.5"
+              >
+                {[vehicleMeta.label, timestamp || undefined]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </Text>
+            </View>
           </View>
 
           {displayFee !== null ? (
@@ -405,7 +498,7 @@ function ActiveDeliveryTicket({
           <View className="flex-row items-center gap-2.5 flex-1 pr-3">
             <View className="w-8 h-8 rounded-full bg-obsidian items-center justify-center">
               <Text className="font-semibold text-[11px] text-white">
-                {getInitials(item.recipient_name)}
+                {getInitials(item.recipient_name, "R")}
               </Text>
             </View>
             <View className="flex-1">
@@ -455,7 +548,7 @@ function ActiveDeliveryTicket({
           >
             {[
               item.tracking_code ?? undefined,
-              formatVehicleLabel(item.vehicle_class_requested),
+              vehicleMeta.label,
               item.distance_km !== null ? `${item.distance_km} km` : undefined,
             ]
               .filter(Boolean)
@@ -500,6 +593,7 @@ function LedgerRow({
   onCall: (phone: string) => void;
 }) {
   const meta = getStatusMeta(item.status);
+  const vehicleMeta = getVehicleMeta(item.vehicle_class_requested);
   const isCancelled = item.status === "CANCELLED";
   const displayFee = item.agreed_delivery_fee ?? item.sender_offer_fee;
   const timestamp = formatRelativeTime(getTimestamp(item));
@@ -511,102 +605,125 @@ function LedgerRow({
       disabled={isCancelled}
       onPress={onPress}
       style={!isLast ? styles.ledgerDivider : undefined}
-      className={`px-4 py-3.5 ${isCancelled ? "opacity-70" : "active:bg-surface-subtle"}`}
+      className={`px-4 py-3.5 ${isCancelled ? "opacity-75" : "active:bg-surface-subtle"}`}
     >
-      {/* Row 1: Recipient Name + Status Dot | Fee */}
-      <View className="flex-row items-center justify-between gap-3">
-        <View className="flex-row items-center gap-2 flex-1 pr-1">
-          <View
-            style={[styles.statusDot, { backgroundColor: meta.dotColor }]}
-          />
-          <Text
-            numberOfLines={1}
-            className="font-semibold text-[14px] text-obsidian flex-shrink"
-          >
-            {recipientName}
-          </Text>
-          <Text
-            style={{ color: meta.textColor }}
-            className="font-medium text-[11px]"
-          >
-            {meta.label}
-          </Text>
-        </View>
+      <View className="flex-row items-start gap-3">
+        {/* Delivery Method Icon Badge */}
+        <VehicleBadge
+          vehicleClass={item.vehicle_class_requested}
+          bgColor={meta.bgColor}
+          borderColor={meta.borderColor}
+          iconColor={isCancelled ? "#94A3B8" : meta.dotColor}
+          size="md"
+        />
 
-        <View className="flex-row items-center gap-1">
-          {displayFee !== null ? (
-            <Text
-              style={styles.tabular}
-              className={`font-bold text-[14px] ${
-                isCancelled ? "text-slate-secondary line-through" : "text-obsidian"
-              }`}
-            >
-              {formatNaira(displayFee)}
-            </Text>
-          ) : null}
-          {!isCancelled ? (
-            <ChevronRight size={14} color="#94A3B8" strokeWidth={2} />
-          ) : null}
-        </View>
-      </View>
+        <View className="flex-1 min-w-0">
+          {/* Row 1: Recipient Name + Status Pill | Fee */}
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="flex-row items-center gap-1.5 flex-1 min-w-0">
+              <Text
+                numberOfLines={1}
+                className="font-semibold text-[14px] text-obsidian flex-shrink"
+              >
+                {recipientName}
+              </Text>
+              <View
+                style={[
+                  styles.statusMicroPill,
+                  {
+                    backgroundColor: meta.bgColor,
+                    borderColor: meta.borderColor,
+                  },
+                ]}
+              >
+                <Text
+                  style={{ color: meta.textColor }}
+                  className="font-semibold text-[10px] tracking-tight"
+                >
+                  {meta.label}
+                </Text>
+              </View>
+            </View>
 
-      {/* Row 2: Dialable Phone | Date & Tracking Code */}
-      <View className="flex-row items-center justify-between gap-3 mt-1.5 pl-4">
-        {recipientPhone ? (
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              onCall(recipientPhone);
-            }}
-            hitSlop={6}
-            accessibilityLabel={`Call ${recipientName}`}
-            className="flex-row items-center gap-1.5 active:opacity-60"
-          >
-            <Phone size={11} color="#059669" strokeWidth={2.2} />
+            <View className="flex-row items-center gap-1">
+              {displayFee !== null ? (
+                <Text
+                  style={styles.tabular}
+                  className={`font-bold text-[14px] ${
+                    isCancelled
+                      ? "text-slate-secondary line-through"
+                      : "text-obsidian"
+                  }`}
+                >
+                  {formatNaira(displayFee)}
+                </Text>
+              ) : null}
+              {!isCancelled ? (
+                <ChevronRight size={14} color="#94A3B8" strokeWidth={2} />
+              ) : null}
+            </View>
+          </View>
+
+          {/* Row 2: Dialable Phone | Date & Tracking Code */}
+          <View className="flex-row items-center justify-between gap-2 mt-1.5">
+            {recipientPhone ? (
+              <Pressable
+                onPress={(e) => {
+                  e.stopPropagation();
+                  onCall(recipientPhone);
+                }}
+                hitSlop={6}
+                accessibilityLabel={`Call ${recipientName}`}
+                className="flex-row items-center gap-1.5 active:opacity-60"
+              >
+                <Phone size={11} color="#059669" strokeWidth={2.2} />
+                <Text
+                  style={styles.tabular}
+                  numberOfLines={1}
+                  className="font-medium text-[12px] text-obsidian"
+                >
+                  {formatPhoneDisplay(recipientPhone)}
+                </Text>
+              </Pressable>
+            ) : (
+              <Text className="font-sans text-[11px] text-slate-secondary">
+                No phone saved
+              </Text>
+            )}
+
             <Text
               style={styles.tabular}
               numberOfLines={1}
-              className="font-medium text-[12px] text-obsidian"
+              className="font-sans text-[11px] text-slate-secondary"
             >
-              {formatPhoneDisplay(recipientPhone)}
+              {[timestamp || undefined, item.tracking_code ?? undefined]
+                .filter(Boolean)
+                .join(" · ")}
             </Text>
-          </Pressable>
-        ) : (
-          <Text className="font-sans text-[11px] text-slate-secondary">
-            No phone saved
-          </Text>
-        )}
+          </View>
 
-        <Text
-          style={styles.tabular}
-          numberOfLines={1}
-          className="font-sans text-[11px] text-slate-secondary"
-        >
-          {[timestamp || undefined, item.tracking_code ?? undefined]
-            .filter(Boolean)
-            .join(" · ")}
-        </Text>
-      </View>
-
-      {/* Row 3: Compact Route Summary */}
-      <View className="flex-row items-center justify-between gap-3 mt-1.5 pl-4">
-        <Text
-          numberOfLines={1}
-          className="font-sans text-[12px] text-slate-secondary flex-1"
-        >
-          {item.pickup_address ?? "Pickup"} → {item.dropoff_address ?? "Drop-off"}
-        </Text>
-        <Text
-          style={styles.tabular}
-          className="font-sans text-[11px] text-slate-secondary"
-        >
-          {[
-            formatVehicleLabel(item.vehicle_class_requested),
-            item.distance_km !== null ? `${item.distance_km} km` : undefined,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </Text>
+          {/* Row 3: Compact Route Summary | Vehicle & Distance */}
+          <View className="flex-row items-center justify-between gap-2 mt-1">
+            <Text
+              numberOfLines={1}
+              className="font-sans text-[12px] text-slate-secondary flex-1"
+            >
+              {item.pickup_address ?? "Pickup"} →{" "}
+              {item.dropoff_address ?? "Drop-off"}
+            </Text>
+            <Text
+              style={styles.tabular}
+              className="font-sans text-[11px] text-slate-secondary"
+            >
+              {[
+                vehicleMeta.label,
+                item.distance_km !== null ? `${item.distance_km} km` : undefined,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </Text>
+          </View>
+        </View>
       </View>
     </Pressable>
   );
@@ -614,6 +731,7 @@ function LedgerRow({
 
 export default function SenderHomeScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const user = useAuthStore((s) => s.user);
   const signOut = useAuthStore((s) => s.signOut);
 
@@ -629,6 +747,10 @@ export default function SenderHomeScreen() {
   const [isPageLoading, setIsPageLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+
+  const [accountSheetOpen, setAccountSheetOpen] = useState(false);
+  const [confirmingSignOut, setConfirmingSignOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   // Refs avoid stale closures inside socket listeners and drop out-of-order responses
   const pageRef = useRef(1);
@@ -891,12 +1013,46 @@ export default function SenderHomeScreen() {
     [router]
   );
 
-  const handleSignOut = async () => {
-    await signOut();
-    router.replace("/(auth)/onboarding");
-  };
+  const handleCloseAccountSheet = useCallback(() => {
+    if (signingOut) return;
+    setAccountSheetOpen(false);
+    setConfirmingSignOut(false);
+  }, [signingOut]);
 
-  const firstName = user?.full_name?.split(" ")[0] ?? "there";
+  const handleOpenSettings = useCallback(() => {
+    setAccountSheetOpen(false);
+    setConfirmingSignOut(false);
+    toast.info(
+      "Settings coming next",
+      "Profile, saved addresses, and notification controls are up next."
+    );
+  }, []);
+
+  const handleConfirmSignOut = useCallback(async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await signOut();
+      setAccountSheetOpen(false);
+      setConfirmingSignOut(false);
+      router.replace("/(auth)/onboarding");
+    } catch {
+      toast.error("Sign out failed", "Please try again in a moment.");
+    } finally {
+      setSigningOut(false);
+    }
+  }, [signingOut, signOut, router]);
+
+  const fullName = user?.full_name?.trim() || "Senddly Sender";
+  const firstName = user?.full_name?.trim().split(/\s+/)[0] || "there";
+  const senderInitials = getInitials(user?.full_name, "S");
+  const userMeta = user as
+    | (typeof user & { email?: string | null; phone?: string | null })
+    | null;
+  const senderContact =
+    (typeof userMeta?.email === "string" && userMeta.email.trim()) ||
+    (typeof userMeta?.phone === "string" && userMeta.phone.trim()) ||
+    null;
 
   return (
     <SafeAreaView className="flex-1 bg-surface">
@@ -923,13 +1079,24 @@ export default function SenderHomeScreen() {
               {firstName}
             </Text>
           </View>
+
           <Pressable
-            onPress={handleSignOut}
-            hitSlop={10}
-            accessibilityLabel="Sign out"
-            className="w-10 h-10 rounded-full border border-surface-border items-center justify-center bg-surface active:bg-surface-subtle"
+            onPress={() => {
+              setConfirmingSignOut(false);
+              setAccountSheetOpen(true);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Open account menu"
+            style={styles.accountPill}
+            className="active:opacity-80"
           >
-            <LogOut size={16} color="#0B0F19" strokeWidth={1.8} />
+            <View style={styles.accountPillAvatar}>
+              <Text className="font-bold text-[12px] text-white tracking-tight">
+                {senderInitials}
+              </Text>
+            </View>
+            <ChevronDown size={14} color="#475569" strokeWidth={2.2} />
           </Pressable>
         </View>
 
@@ -1075,14 +1242,17 @@ export default function SenderHomeScreen() {
                   <View
                     key={idx}
                     style={idx < 2 ? styles.ledgerDivider : undefined}
-                    className="px-4 py-3.5 gap-2"
+                    className="px-4 py-3.5 flex-row items-start gap-3"
                   >
-                    <View className="flex-row justify-between">
-                      <View className="h-3.5 w-36 rounded bg-surface-subtle" />
-                      <View className="h-3.5 w-16 rounded bg-surface-subtle" />
+                    <View className="w-9 h-9 rounded-xl bg-surface-subtle" />
+                    <View className="flex-1 gap-2">
+                      <View className="flex-row justify-between">
+                        <View className="h-3.5 w-36 rounded bg-surface-subtle" />
+                        <View className="h-3.5 w-16 rounded bg-surface-subtle" />
+                      </View>
+                      <View className="h-3 w-28 rounded bg-surface-subtle" />
+                      <View className="h-3 w-4/5 rounded bg-surface-subtle" />
                     </View>
-                    <View className="h-3 w-28 rounded bg-surface-subtle" />
-                    <View className="h-3 w-4/5 rounded bg-surface-subtle" />
                   </View>
                 ))}
               </View>
@@ -1223,6 +1393,187 @@ export default function SenderHomeScreen() {
           </View>
         </Animated.View>
       </ScrollView>
+
+      {/* Account & Sign-Out Bottom Sheet */}
+      <Modal
+        visible={accountSheetOpen}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={handleCloseAccountSheet}
+      >
+        <View style={styles.modalBackdrop}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={handleCloseAccountSheet}
+            accessibilityLabel="Close account menu"
+          />
+
+          <View
+            style={[
+              styles.accountSheet,
+              { paddingBottom: Math.max(insets.bottom, 16) + 12 },
+            ]}
+          >
+            <View style={styles.sheetHandle} />
+
+            {/* Sheet Header */}
+            <View className="flex-row items-center justify-between mb-4">
+              <Text className="font-bold text-[18px] tracking-tight text-obsidian">
+                Account
+              </Text>
+              <Pressable
+                disabled={signingOut}
+                onPress={handleCloseAccountSheet}
+                hitSlop={8}
+                accessibilityLabel="Close"
+                style={styles.sheetCloseBtn}
+                className="active:opacity-70"
+              >
+                <X size={16} color="#0B0F19" strokeWidth={2.2} />
+              </Pressable>
+            </View>
+
+            {/* Profile Summary Card */}
+            <View style={styles.profileCard}>
+              <View style={styles.profileAvatarLg}>
+                <Text className="font-bold text-[16px] text-white tracking-tight">
+                  {senderInitials}
+                </Text>
+              </View>
+              <View className="flex-1 min-w-0">
+                <View className="flex-row items-center gap-2">
+                  <Text
+                    numberOfLines={1}
+                    className="font-bold text-[15px] text-obsidian flex-shrink"
+                  >
+                    {fullName}
+                  </Text>
+                  <View style={styles.roleBadge}>
+                    <Text className="font-semibold text-[10px] text-emerald-dark">
+                      Sender
+                    </Text>
+                  </View>
+                </View>
+                {senderContact ? (
+                  <Text
+                    numberOfLines={1}
+                    className="font-sans text-[12px] text-slate-secondary mt-0.5"
+                  >
+                    {senderContact}
+                  </Text>
+                ) : (
+                  <Text className="font-sans text-[12px] text-slate-secondary mt-0.5">
+                    Senddly Lagos account
+                  </Text>
+                )}
+              </View>
+            </View>
+
+            {/* Menu Actions */}
+            <View style={styles.menuGroup}>
+              <Pressable
+                disabled={signingOut}
+                onPress={handleOpenSettings}
+                style={styles.menuRow}
+                className="active:bg-surface-subtle"
+              >
+                <View style={styles.menuIconNeutral}>
+                  <Settings size={17} color="#0B0F19" strokeWidth={1.9} />
+                </View>
+                <View className="flex-1 min-w-0">
+                  <Text className="font-semibold text-[14px] text-obsidian">
+                    Account settings
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    className="font-sans text-[12px] text-slate-secondary mt-0.5"
+                  >
+                    Profile, saved addresses & preferences
+                  </Text>
+                </View>
+                <ChevronRight size={16} color="#94A3B8" strokeWidth={2} />
+              </Pressable>
+
+              <View style={styles.menuDivider} />
+
+              {confirmingSignOut ? (
+                <View style={styles.signOutConfirmBox}>
+                  <View className="flex-row items-center gap-2.5 mb-3">
+                    <View style={styles.menuIconDanger}>
+                      <LogOut size={16} color="#DC2626" strokeWidth={2} />
+                    </View>
+                    <View className="flex-1">
+                      <Text className="font-bold text-[14px] text-obsidian">
+                        Sign out of Senddly?
+                      </Text>
+                      <Text className="font-sans text-[12px] text-slate-secondary mt-0.5">
+                        You can sign back in anytime. Active deliveries keep running.
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View className="flex-row gap-2.5">
+                    <Pressable
+                      disabled={signingOut}
+                      onPress={() => setConfirmingSignOut(false)}
+                      style={styles.confirmCancelBtn}
+                      className="active:opacity-75"
+                    >
+                      <Text className="font-semibold text-[13px] text-obsidian">
+                        Cancel
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      disabled={signingOut}
+                      onPress={() => void handleConfirmSignOut()}
+                      style={[
+                        styles.confirmLogoutBtn,
+                        signingOut && { opacity: 0.7 },
+                      ]}
+                      className="active:opacity-85"
+                    >
+                      {signingOut ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <>
+                          <LogOut size={14} color="#FFFFFF" strokeWidth={2.2} />
+                          <Text className="font-bold text-[13px] text-white">
+                            Sign out
+                          </Text>
+                        </>
+                      )}
+                    </Pressable>
+                  </View>
+                </View>
+              ) : (
+                <Pressable
+                  onPress={() => setConfirmingSignOut(true)}
+                  style={styles.menuRow}
+                  className="active:bg-red-50"
+                >
+                  <View style={styles.menuIconDanger}>
+                    <LogOut size={17} color="#DC2626" strokeWidth={2} />
+                  </View>
+                  <View className="flex-1 min-w-0">
+                    <Text className="font-semibold text-[14px] text-red-600">
+                      Sign out
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      className="font-sans text-[12px] text-slate-secondary mt-0.5"
+                    >
+                      End this session on your device
+                    </Text>
+                  </View>
+                  <ChevronRight size={16} color="#FCA5A5" strokeWidth={2} />
+                </Pressable>
+              )}
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -1230,6 +1581,54 @@ export default function SenderHomeScreen() {
 const styles = StyleSheet.create({
   tabular: {
     fontVariant: ["tabular-nums"],
+  },
+  accountPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 40,
+    paddingLeft: 4,
+    paddingRight: 10,
+    borderRadius: 999,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    shadowColor: "#0B0F19",
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  accountPillAvatar: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#0B0F19",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  vehicleBadgeWrap: {
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  vehiclePulseHalo: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderWidth: 1.5,
+  },
+  vehicleBadgeBox: {
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  statusMicroPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
   },
   activeTicket: {
     borderWidth: 1,
@@ -1264,23 +1663,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  pulseWrap: {
-    width: 8,
-    height: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  pulseRing: {
-    position: "absolute",
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-  },
-  pulseCore: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
   tabBar: {
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: "#E2E8F0",
@@ -1304,11 +1686,6 @@ const styles = StyleSheet.create({
   loadingDim: {
     opacity: 0.5,
   },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
   paginationFooter: {
     flexDirection: "row",
     alignItems: "center",
@@ -1331,5 +1708,127 @@ const styles = StyleSheet.create({
   },
   pageBtnDisabled: {
     opacity: 0.35,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(11, 15, 25, 0.48)",
+    justifyContent: "flex-end",
+  },
+  accountSheet: {
+    backgroundColor: "#FFFFFF",
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    shadowColor: "#0B0F19",
+    shadowOpacity: 0.18,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: -6 },
+    elevation: 20,
+  },
+  sheetHandle: {
+    alignSelf: "center",
+    width: 38,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: "#CBD5E1",
+    marginBottom: 14,
+  },
+  sheetCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#F1F5F9",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  profileCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    marginBottom: 14,
+  },
+  profileAvatarLg: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: "#0B0F19",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  roleBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
+  },
+  menuGroup: {
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    backgroundColor: "#FFFFFF",
+    overflow: "hidden",
+  },
+  menuRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+  },
+  menuDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "#E2E8F0",
+  },
+  menuIconNeutral: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: "#F1F5F9",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  menuIconDanger: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: "#FEF2F2",
+    borderWidth: 1,
+    borderColor: "#FECACA",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  signOutConfirmBox: {
+    padding: 14,
+    backgroundColor: "#FEF2F2",
+  },
+  confirmCancelBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 11,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  confirmLogoutBtn: {
+    flex: 1,
+    height: 42,
+    borderRadius: 11,
+    backgroundColor: "#DC2626",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
   },
 });

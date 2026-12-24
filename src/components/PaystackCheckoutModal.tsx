@@ -92,9 +92,6 @@ function formatChannel(channel: string | null | undefined): string {
   }
 }
 
-/**
- * Regex-based URL parser that works reliably across all React Native / Hermes versions.
- */
 function parseUrlParts(
   rawUrl: string
 ): { protocol: string; host: string; path: string } | null {
@@ -189,11 +186,25 @@ export function PaystackCheckoutModal({
   const [checkingSilent, setCheckingSilent] = useState(false);
 
   const mountedRef = useRef(true);
+  const visibleRef = useRef(visible);
+  const initStartedForRef = useRef<string | null>(null);
+  const initInFlightRef = useRef(false);
   const verifyInFlightRef = useRef(false);
+  const completedRef = useRef(false);
   const lastVerifyAtRef = useRef(0);
   const callbackHandledRef = useRef(false);
   const sessionRef = useRef<CheckoutSession | null>(null);
   const viewStateRef = useRef<CheckoutViewState>("initializing");
+
+  const onCloseRef = useRef(onClose);
+  const onPaymentConfirmedRef = useRef(onPaymentConfirmed);
+  const onPaymentStateChangedRef = useRef(onPaymentStateChanged);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    onPaymentConfirmedRef.current = onPaymentConfirmed;
+    onPaymentStateChangedRef.current = onPaymentStateChanged;
+  }, [onClose, onPaymentConfirmed, onPaymentStateChanged]);
 
   useEffect(() => {
     sessionRef.current = session;
@@ -210,15 +221,32 @@ export function PaystackCheckoutModal({
     };
   }, []);
 
+  const completePaymentOnce = useCallback((payload: PaymentConfirmedPayload) => {
+    if (!mountedRef.current || completedRef.current) return;
+    completedRef.current = true;
+    callbackHandledRef.current = true;
+    if (visibleRef.current) {
+      setReceipt(payload);
+      setViewState("paid");
+    }
+    onPaymentConfirmedRef.current(payload);
+  }, []);
+
   const verifyPayment = useCallback(
     async (
       reference: string,
       options?: { silent?: boolean; closeIfUnpaid?: boolean }
     ): Promise<boolean> => {
-      if (!reference || verifyInFlightRef.current) return false;
+      if (!reference || completedRef.current) return false;
+
+      if (verifyInFlightRef.current) {
+        if (options?.closeIfUnpaid) onCloseRef.current();
+        return false;
+      }
 
       const now = Date.now();
       if (options?.silent && now - lastVerifyAtRef.current < VERIFY_COOLDOWN_MS) {
+        if (options.closeIfUnpaid) onCloseRef.current();
         return false;
       }
 
@@ -236,6 +264,7 @@ export function PaystackCheckoutModal({
           `/wallet/payments/${encodeURIComponent(reference)}/verify`
         );
         if (!mountedRef.current) return false;
+        if (completedRef.current) return true;
 
         const data = (res.data?.data ?? {}) as {
           outcome?: string;
@@ -255,18 +284,17 @@ export function PaystackCheckoutModal({
           data.outcome === "ALREADY_SETTLED" ||
           data.outcome === "DUPLICATE_REFUND_QUEUED"
         ) {
-          const confirmedPayload: PaymentConfirmedPayload = {
+          completePaymentOnce({
             reference,
             amountNgn,
             channel: data.channel ?? null,
             overpaidRefundQueued: Boolean(data.overpaidRefundQueued),
             duplicateRefundQueued: data.outcome === "DUPLICATE_REFUND_QUEUED",
-          };
-          setReceipt(confirmedPayload);
-          setViewState("paid");
-          onPaymentConfirmed(confirmedPayload);
+          });
           return true;
         }
+
+        if (!visibleRef.current) return false;
 
         if (data.outcome === "UNDERPAID_REFUND_QUEUED") {
           setWarningTitle("Underpayment detected");
@@ -274,7 +302,7 @@ export function PaystackCheckoutModal({
             "The amount received was less than the total due. Do not hand over the parcel. An automatic refund has been queued for the sender."
           );
           setViewState("warning");
-          onPaymentStateChanged?.("UNDERPAID");
+          onPaymentStateChangedRef.current?.("UNDERPAID");
           return false;
         }
 
@@ -284,13 +312,13 @@ export function PaystackCheckoutModal({
             "This delivery was cancelled before payment completed. The payment has been automatically queued for refund."
           );
           setViewState("warning");
-          onPaymentStateChanged?.("REFUND_PENDING");
+          onPaymentStateChangedRef.current?.("REFUND_PENDING");
           return false;
         }
 
         if (data.outcome === "STILL_PENDING") {
           if (options?.closeIfUnpaid) {
-            onClose();
+            onCloseRef.current();
             return false;
           }
           if (options?.silent) {
@@ -308,9 +336,8 @@ export function PaystackCheckoutModal({
           return false;
         }
 
-        // NOT_PAID / abandoned / failed
         if (options?.closeIfUnpaid) {
-          onClose();
+          onCloseRef.current();
           return false;
         }
 
@@ -321,9 +348,10 @@ export function PaystackCheckoutModal({
         setViewState("error");
         return false;
       } catch (err) {
-        if (!mountedRef.current) return false;
+        if (!mountedRef.current || completedRef.current) return false;
+        if (!visibleRef.current) return false;
         if (options?.closeIfUnpaid) {
-          onClose();
+          onCloseRef.current();
           return false;
         }
         const parsed = extractApiError(
@@ -344,12 +372,14 @@ export function PaystackCheckoutModal({
         }
       }
     },
-    [onClose, onPaymentConfirmed, onPaymentStateChanged]
+    [completePaymentOnce]
   );
 
   const startCheckout = useCallback(
     async (forceNew = false) => {
-      if (!deliveryId) return;
+      if (!deliveryId || initInFlightRef.current || completedRef.current) return;
+
+      initInFlightRef.current = true;
       callbackHandledRef.current = false;
       setErrorMessage(null);
       setLoadProgress(0);
@@ -360,7 +390,9 @@ export function PaystackCheckoutModal({
           `/wallet/deliveries/${deliveryId}/checkout`,
           forceNew ? { forceNew: true } : undefined
         );
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || !visibleRef.current || completedRef.current) {
+          return;
+        }
 
         const data = res.data?.data as CheckoutSession | undefined;
         if (
@@ -376,48 +408,77 @@ export function PaystackCheckoutModal({
         setSession(data);
         setViewState("checkout");
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || completedRef.current) return;
         const parsed = extractApiError(
           err,
           "Could not start secure Paystack checkout."
         );
         if (parsed.code === "ALREADY_PAID") {
-          const paidPayload: PaymentConfirmedPayload = {
+          completePaymentOnce({
             reference: sessionRef.current?.reference ?? "",
             amountNgn: sessionRef.current?.amountNgn ?? 0,
             channel: null,
-          };
-          setReceipt(paidPayload);
-          setViewState("paid");
-          onPaymentConfirmed(paidPayload);
+          });
           return;
         }
+        if (!visibleRef.current) return;
         setErrorMessage(parsed.message);
         setViewState("error");
+      } finally {
+        initInFlightRef.current = false;
       }
     },
-    [deliveryId, onPaymentConfirmed]
+    [deliveryId, completePaymentOnce]
   );
 
-  // Initialize checkout whenever the modal opens
+  // Initialize checkout strictly once per modal open (or deliveryId switch)
   useEffect(() => {
+    visibleRef.current = visible;
+
     if (!visible) {
+      initStartedForRef.current = null;
+      initInFlightRef.current = false;
+      verifyInFlightRef.current = false;
+      completedRef.current = false;
+      lastVerifyAtRef.current = 0;
+      callbackHandledRef.current = false;
       setSession(null);
       setReceipt(null);
       setErrorMessage(null);
+      setWarningTitle("Action required");
+      setWarningMessage("");
       setLoadProgress(0);
-      callbackHandledRef.current = false;
+      setCheckingSilent(false);
+      setViewState("initializing");
       return;
     }
 
+    if (!deliveryId || initStartedForRef.current === deliveryId) return;
+
+    if (initStartedForRef.current && initStartedForRef.current !== deliveryId) {
+      completedRef.current = false;
+      callbackHandledRef.current = false;
+      verifyInFlightRef.current = false;
+      lastVerifyAtRef.current = 0;
+      setSession(null);
+      setReceipt(null);
+    }
+
+    initStartedForRef.current = deliveryId;
     void startCheckout(false);
-  }, [visible, startCheckout]);
+  }, [visible, deliveryId, startCheckout]);
 
   // Listen for instant real-time webhook confirmation via Socket.IO
   useEffect(() => {
     if (!visible || !deliveryId) return;
     let active = true;
     let socketRef: Awaited<ReturnType<typeof getSocket>> | null = null;
+
+    const joinRoom = () => {
+      if (socketRef && active) {
+        socketRef.emit("delivery:room:join", deliveryId);
+      }
+    };
 
     const onConfirmed = (payload: {
       deliveryId: string;
@@ -426,16 +487,15 @@ export function PaystackCheckoutModal({
       channel: string | null;
       overpaidRefundQueued: boolean;
     }) => {
-      if (!active || payload.deliveryId !== deliveryId) return;
-      const confirmed: PaymentConfirmedPayload = {
+      if (!active || completedRef.current || payload.deliveryId !== deliveryId) {
+        return;
+      }
+      completePaymentOnce({
         reference: sessionRef.current?.reference ?? "",
         amountNgn: payload.amountNgn,
         channel: payload.channel,
         overpaidRefundQueued: payload.overpaidRefundQueued,
-      };
-      setReceipt(confirmed);
-      setViewState("paid");
-      onPaymentConfirmed(confirmed);
+      });
     };
 
     const onUpdated = (payload: {
@@ -443,14 +503,16 @@ export function PaystackCheckoutModal({
       status: string;
       refundQueued?: boolean;
     }) => {
-      if (!active || payload.deliveryId !== deliveryId) return;
+      if (!active || completedRef.current || payload.deliveryId !== deliveryId) {
+        return;
+      }
       if (payload.status === "UNDERPAID") {
         setWarningTitle("Underpayment detected");
         setWarningMessage(
           "Received less than the total due. Do not hand over the parcel — an automatic refund has been queued."
         );
         setViewState("warning");
-        onPaymentStateChanged?.("UNDERPAID");
+        onPaymentStateChangedRef.current?.("UNDERPAID");
       }
     };
 
@@ -458,6 +520,8 @@ export function PaystackCheckoutModal({
       const socket = await getSocket();
       if (!active) return;
       socketRef = socket;
+      joinRoom();
+      socket.on("connect", joinRoom);
       socket.on("delivery:payment_confirmed", onConfirmed);
       socket.on("delivery:payment_updated", onUpdated);
     };
@@ -466,13 +530,14 @@ export function PaystackCheckoutModal({
     return () => {
       active = false;
       if (socketRef) {
+        socketRef.off("connect", joinRoom);
         socketRef.off("delivery:payment_confirmed", onConfirmed);
         socketRef.off("delivery:payment_updated", onUpdated);
       }
     };
-  }, [visible, deliveryId, onPaymentConfirmed, onPaymentStateChanged]);
+  }, [visible, deliveryId, completePaymentOnce]);
 
-  // Auto-verify when switching back from a banking app (OPay / GTWorld / Kuda / PalmPay)
+  // Auto-verify when returning from a banking app (OPay / GTWorld / Kuda / PalmPay)
   useEffect(() => {
     if (!visible) return;
     const subscription = AppState.addEventListener("change", (nextState) => {
@@ -480,7 +545,9 @@ export function PaystackCheckoutModal({
         nextState === "active" &&
         viewStateRef.current === "checkout" &&
         sessionRef.current?.reference &&
-        !callbackHandledRef.current
+        !callbackHandledRef.current &&
+        !completedRef.current &&
+        !verifyInFlightRef.current
       ) {
         void verifyPayment(sessionRef.current.reference, { silent: true });
       }
@@ -488,52 +555,57 @@ export function PaystackCheckoutModal({
     return () => subscription.remove();
   }, [visible, verifyPayment]);
 
+  const handleCloseImmediate = useCallback(() => {
+    onCloseRef.current();
+  }, []);
+
   const handleRequestClose = useCallback(() => {
-    if (viewStateRef.current === "checkout" && sessionRef.current?.reference) {
-      // Silently verify before closing in case a transfer just landed
+    if (
+      viewStateRef.current === "checkout" &&
+      sessionRef.current?.reference &&
+      !completedRef.current
+    ) {
       void verifyPayment(sessionRef.current.reference, {
         silent: true,
         closeIfUnpaid: true,
       });
       return;
     }
-    onClose();
-  }, [onClose, verifyPayment]);
+    onCloseRef.current();
+  }, [verifyPayment]);
 
   const handleInterceptUrl = useCallback(
     (url: string): boolean => {
       const trimmed = url.trim();
       const lower = trimmed.toLowerCase();
 
-      // Always allow WebView internal blank/srcdoc frames
       if (lower.startsWith("about:")) return true;
 
-      // Hand off USSD / tel links cleanly to the phone dialer
       if (lower.startsWith("tel:")) {
         void Linking.openURL(trimmed).catch(() => {
-          toast.warning("Dialer unavailable", "Dial the displayed USSD code manually.");
+          toast.warning(
+            "Dialer unavailable",
+            "Dial the displayed USSD code manually."
+          );
         });
         return false;
       }
 
-      // Intercept Paystack checkout close / callback redirect -> verify server-side
       if (
         sessionRef.current &&
         isCallbackRedirect(trimmed, sessionRef.current.callbackUrl)
       ) {
-        if (!callbackHandledRef.current) {
+        if (!callbackHandledRef.current && !completedRef.current) {
           callbackHandledRef.current = true;
           void verifyPayment(sessionRef.current.reference);
         }
         return false;
       }
 
-      // Allow HTTPS navigations (Paystack + Nigerian bank 3DS/OTP pages)
       if (lower.startsWith("https://")) {
         return true;
       }
 
-      // Block insecure http:, file:, javascript:, data:, intent:, etc.
       return false;
     },
     [verifyPayment]
@@ -543,6 +615,7 @@ export function PaystackCheckoutModal({
     (navState: WebViewNavigation) => {
       if (
         !callbackHandledRef.current &&
+        !completedRef.current &&
         sessionRef.current &&
         navState.url &&
         isCallbackRedirect(navState.url, sessionRef.current.callbackUrl)
@@ -654,12 +727,14 @@ export function PaystackCheckoutModal({
                 setLoadProgress(nativeEvent.progress)
               }
               onError={() => {
+                if (completedRef.current || callbackHandledRef.current) return;
                 setErrorMessage(
                   "Could not load Paystack checkout. Check your internet connection and retry."
                 );
                 setViewState("error");
               }}
               onHttpError={({ nativeEvent }) => {
+                if (completedRef.current || callbackHandledRef.current) return;
                 if (nativeEvent.statusCode >= 500) {
                   setErrorMessage(
                     "Paystack is temporarily unreachable. Please try again."
@@ -702,9 +777,13 @@ export function PaystackCheckoutModal({
                 <CheckCircle2 size={38} color="#059669" strokeWidth={2.2} />
               </View>
               <Text style={styles.stateTitle}>Payment verified</Text>
-              <Text style={styles.receiptAmount}>
-                {formatNgn(receipt.amountNgn)}
-              </Text>
+              {receipt.amountNgn > 0 ? (
+                <Text style={styles.receiptAmount}>
+                  {formatNgn(receipt.amountNgn)}
+                </Text>
+              ) : (
+                <View style={{ height: 16 }} />
+              )}
               <View style={styles.receiptBox}>
                 <View style={styles.receiptRow}>
                   <Text style={styles.receiptKey}>Method</Text>
@@ -742,7 +821,7 @@ export function PaystackCheckoutModal({
                 </View>
               ) : null}
 
-              <Pressable onPress={onClose} style={styles.primaryBtn}>
+              <Pressable onPress={handleCloseImmediate} style={styles.primaryBtn}>
                 <Text style={styles.primaryBtnText}>Continue to handover</Text>
               </Pressable>
             </View>
@@ -763,7 +842,10 @@ export function PaystackCheckoutModal({
                 >
                   <Text style={styles.primaryBtnText}>Start fresh payment</Text>
                 </Pressable>
-                <Pressable onPress={onClose} style={styles.secondaryBtn}>
+                <Pressable
+                  onPress={handleCloseImmediate}
+                  style={styles.secondaryBtn}
+                >
                   <Text style={styles.secondaryBtnText}>Back to delivery</Text>
                 </Pressable>
               </View>
@@ -804,7 +886,7 @@ export function PaystackCheckoutModal({
           ) : null}
         </View>
 
-        {/* Bottom Verify Bar (shown during active WebView checkout) */}
+        {/* Bottom Verify Bar */}
         {viewState === "checkout" && session ? (
           <View style={styles.footerBar}>
             <View style={styles.footerInfo}>
@@ -814,7 +896,7 @@ export function PaystackCheckoutModal({
               </Text>
             </View>
             <Pressable
-              disabled={checkingSilent}
+              disabled={checkingSilent || completedRef.current}
               onPress={() =>
                 void verifyPayment(session.reference, { silent: true })
               }
@@ -837,10 +919,7 @@ export function PaystackCheckoutModal({
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-    backgroundColor: "#FFFFFF",
-  },
+  root: { flex: 1, backgroundColor: "#FFFFFF" },
   header: {
     flexDirection: "row",
     alignItems: "center",
@@ -858,12 +937,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  headerCenter: {
-    alignItems: "center",
-    gap: 2,
-    flex: 1,
-    paddingHorizontal: 8,
-  },
+  headerCenter: { alignItems: "center", gap: 2, flex: 1, paddingHorizontal: 8 },
   securePill: {
     flexDirection: "row",
     alignItems: "center",
@@ -873,16 +947,8 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: "#ECFDF5",
   },
-  secureText: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#065F46",
-  },
-  trackingText: {
-    fontSize: 11,
-    color: "#64748B",
-    fontWeight: "500",
-  },
+  secureText: { fontSize: 12, fontWeight: "700", color: "#065F46" },
+  trackingText: { fontSize: 11, color: "#64748B", fontWeight: "500" },
   amountStrip: {
     flexDirection: "row",
     alignItems: "center",
@@ -891,39 +957,18 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     backgroundColor: "#0B0F19",
   },
-  amountLabel: {
-    fontSize: 12,
-    fontWeight: "600",
-    color: "#CBD5E1",
-  },
-  amountSub: {
-    fontSize: 11,
-    color: "#94A3B8",
-    marginTop: 2,
-  },
+  amountLabel: { fontSize: 12, fontWeight: "600", color: "#CBD5E1" },
+  amountSub: { fontSize: 11, color: "#94A3B8", marginTop: 2 },
   amountValue: {
     fontSize: 20,
     fontWeight: "800",
     color: "#FFFFFF",
     letterSpacing: -0.4,
   },
-  progressTrack: {
-    height: 2,
-    backgroundColor: "#E5E7EB",
-    width: "100%",
-  },
-  progressFill: {
-    height: 2,
-    backgroundColor: "#059669",
-  },
-  body: {
-    flex: 1,
-    backgroundColor: "#F8FAFC",
-  },
-  webview: {
-    flex: 1,
-    backgroundColor: "#FFFFFF",
-  },
+  progressTrack: { height: 2, backgroundColor: "#E5E7EB", width: "100%" },
+  progressFill: { height: 2, backgroundColor: "#059669" },
+  body: { flex: 1, backgroundColor: "#F8FAFC" },
+  webview: { flex: 1, backgroundColor: "#FFFFFF" },
   webviewLoader: {
     position: "absolute",
     top: 0,
@@ -1006,16 +1051,8 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 12,
   },
-  receiptKey: {
-    fontSize: 12,
-    color: "#64748B",
-    fontWeight: "500",
-  },
-  receiptVal: {
-    fontSize: 13,
-    color: "#0B0F19",
-    fontWeight: "600",
-  },
+  receiptKey: { fontSize: 12, color: "#64748B", fontWeight: "500" },
+  receiptVal: { fontSize: 13, color: "#0B0F19", fontWeight: "600" },
   receiptMono: {
     fontSize: 11,
     color: "#334155",
@@ -1034,16 +1071,8 @@ const styles = StyleSheet.create({
     borderColor: "#FDE68A",
     marginBottom: 18,
   },
-  infoNoteText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
-    color: "#92400E",
-  },
-  btnStack: {
-    width: "100%",
-    gap: 10,
-  },
+  infoNoteText: { flex: 1, fontSize: 12, lineHeight: 17, color: "#92400E" },
+  btnStack: { width: "100%", gap: 10 },
   primaryBtn: {
     width: "100%",
     height: 50,
@@ -1052,11 +1081,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  primaryBtnText: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "700",
-  },
+  primaryBtnText: { color: "#FFFFFF", fontSize: 15, fontWeight: "700" },
   secondaryBtn: {
     width: "100%",
     height: 48,
@@ -1069,11 +1094,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-  secondaryBtnText: {
-    color: "#0B0F19",
-    fontSize: 14,
-    fontWeight: "600",
-  },
+  secondaryBtnText: { color: "#0B0F19", fontSize: 14, fontWeight: "600" },
   footerBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -1085,18 +1106,8 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: "#E5E7EB",
   },
-  footerInfo: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  footerHint: {
-    flex: 1,
-    fontSize: 11,
-    lineHeight: 15,
-    color: "#475569",
-  },
+  footerInfo: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8 },
+  footerHint: { flex: 1, fontSize: 11, lineHeight: 15, color: "#475569" },
   verifyBtn: {
     minWidth: 82,
     height: 38,
@@ -1106,9 +1117,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  verifyBtnText: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "700",
-  },
+  verifyBtnText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" },
 });
