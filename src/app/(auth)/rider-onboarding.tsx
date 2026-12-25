@@ -27,11 +27,14 @@ import {
   isValidNigerianPhone,
   toE164Nigeria,
 } from "@/lib/phone";
-import { useAuthStore, type VehicleClass } from "@/store/auth.store";
+import {
+  useAuthStore,
+  type BikeType,
+  type VehicleClass,
+  type VehicleFuelType,
+} from "@/store/auth.store";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
-
-type FuelType = "PMS" | "CNG" | "EV";
 
 const VEHICLE_OPTIONS: Array<{
   key: VehicleClass;
@@ -43,7 +46,7 @@ const VEHICLE_OPTIONS: Array<{
   {
     key: "BIKE",
     label: "Bike",
-    desc: "Documents & small parcels",
+    desc: "Motorcycle or bicycle",
     defaultCapacity: "55",
     icon: Bike,
   },
@@ -63,14 +66,37 @@ const VEHICLE_OPTIONS: Array<{
   },
 ];
 
-const FUEL_OPTIONS: Array<{ key: FuelType; label: string }> = [
+const BIKE_TYPE_OPTIONS: Array<{
+  key: BikeType;
+  label: string;
+  desc: string;
+}> = [
+  { key: "MOTORCYCLE", label: "Motorcycle", desc: "Plate & papers required" },
+  { key: "BICYCLE", label: "Bicycle", desc: "Short trips · Cycle Tag" },
+];
+
+const MOTORIZED_FUEL_OPTIONS: Array<{ key: VehicleFuelType; label: string }> = [
   { key: "PMS", label: "Petrol (PMS)" },
   { key: "CNG", label: "CNG" },
   { key: "EV", label: "Electric" },
 ];
 
+const BICYCLE_FUEL_OPTIONS: Array<{ key: VehicleFuelType; label: string }> = [
+  { key: "PEDAL", label: "Pedal" },
+  { key: "EV", label: "Electric (E-bike)" },
+];
+
+const BICYCLE_PRESETS = [
+  "City / Commuter",
+  "Mountain Bike",
+  "Cargo Bike",
+  "E-Bike",
+] as const;
+
+const DEFAULT_CAPACITIES = ["30", "55", "800", "3500"];
+
 const STEP_TITLES = [
-  { title: "Your vehicle", sub: "Select the exact vehicle class you operate." },
+  { title: "Your vehicle", sub: "Select the exact ride or vehicle you operate." },
   { title: "Guarantor", sub: "Required contact for package security." },
 ] as const;
 
@@ -115,15 +141,22 @@ export default function RiderOnboardingScreen() {
 
   // Explicitly null so no rider silently defaults to BIKE
   const [vehicleClass, setVehicleClass] = useState<VehicleClass | null>(null);
+  const [bikeType, setBikeType] = useState<BikeType>("MOTORCYCLE");
   const [plateNumber, setPlateNumber] = useState("");
   const [makeModel, setMakeModel] = useState("");
-  const [fuelType, setFuelType] = useState<FuelType>("PMS");
+  const [fuelType, setFuelType] = useState<VehicleFuelType>("PMS");
   const [boxCapacity, setBoxCapacity] = useState("");
   const [roadworthinessExpiry, setRoadworthinessExpiry] = useState("");
   const [insuranceExpiry, setInsuranceExpiry] = useState("");
+  const [bicycleSafetyConfirmed, setBicycleSafetyConfirmed] = useState(false);
 
   const [guarantor1Name, setGuarantor1Name] = useState("");
   const [guarantor1Phone, setGuarantor1Phone] = useState("");
+
+  const isBicycle = vehicleClass === "BIKE" && bikeType === "BICYCLE";
+  const activeFuelOptions = isBicycle
+    ? BICYCLE_FUEL_OPTIONS
+    : MOTORIZED_FUEL_OPTIONS;
 
   // Guard: force NIN verification before vehicle/guarantor onboarding
   useEffect(() => {
@@ -138,10 +171,41 @@ export default function RiderOnboardingScreen() {
   const handleSelectVehicle = (next: VehicleClass) => {
     setVehicleClass(next);
     const meta = VEHICLE_OPTIONS.find((v) => v.key === next);
-    if (meta && !boxCapacity) {
-      setBoxCapacity(meta.defaultCapacity);
-    } else if (meta && ["55", "800", "3500"].includes(boxCapacity)) {
-      setBoxCapacity(meta.defaultCapacity);
+    const nextIsBicycle = next === "BIKE" && bikeType === "BICYCLE";
+
+    if (nextIsBicycle) {
+      if (fuelType !== "PEDAL" && fuelType !== "EV") {
+        setFuelType("PEDAL");
+      }
+      if (!boxCapacity || DEFAULT_CAPACITIES.includes(boxCapacity)) {
+        setBoxCapacity("30");
+      }
+    } else {
+      if (fuelType === "PEDAL") {
+        setFuelType("PMS");
+      }
+      if (meta && (!boxCapacity || DEFAULT_CAPACITIES.includes(boxCapacity))) {
+        setBoxCapacity(meta.defaultCapacity);
+      }
+    }
+  };
+
+  const handleSelectBikeType = (nextBikeType: BikeType) => {
+    setBikeType(nextBikeType);
+    if (nextBikeType === "BICYCLE") {
+      if (fuelType !== "PEDAL" && fuelType !== "EV") {
+        setFuelType("PEDAL");
+      }
+      if (!boxCapacity || DEFAULT_CAPACITIES.includes(boxCapacity)) {
+        setBoxCapacity("30");
+      }
+    } else {
+      if (fuelType === "PEDAL") {
+        setFuelType("PMS");
+      }
+      if (!boxCapacity || DEFAULT_CAPACITIES.includes(boxCapacity)) {
+        setBoxCapacity("55");
+      }
     }
   };
 
@@ -150,6 +214,33 @@ export default function RiderOnboardingScreen() {
       toast.warning("Select vehicle type", "Choose Bike, Van, or Truck to continue.");
       return false;
     }
+
+    if (isBicycle) {
+      if (makeModel.trim().length < 2) {
+        toast.warning(
+          "Bicycle type required",
+          "Pick a preset or enter your bicycle style (e.g. City / Commuter)."
+        );
+        return false;
+      }
+      const capacityNum = Number(boxCapacity);
+      if (!Number.isInteger(capacityNum) || capacityNum < 10 || capacityNum > 120) {
+        toast.warning(
+          "Invalid bag capacity",
+          "Enter delivery bag or carrier capacity between 10 and 120 liters."
+        );
+        return false;
+      }
+      if (!bicycleSafetyConfirmed) {
+        toast.warning(
+          "Safety check required",
+          "Confirm your helmet, rear reflector/light, and delivery bag before continuing."
+        );
+        return false;
+      }
+      return true;
+    }
+
     if (plateNumber.trim().length < 5) {
       toast.warning("Plate number required", "Enter a valid vehicle plate number.");
       return false;
@@ -216,26 +307,46 @@ export default function RiderOnboardingScreen() {
       return;
     }
 
-    setSubmitting(true);
-    try {
-      await api.post("/auth/kyc/rider", {
-        guarantor1Name: guarantor1Name.trim(),
-        guarantor1Phone: toE164Nigeria(guarantor1Phone),
-        vehicle: {
+    const vehiclePayload = isBicycle
+      ? {
+          vehicleClass: "BIKE" as const,
+          bikeType: "BICYCLE" as const,
+          makeModel: makeModel.trim(),
+          fuelType: fuelType === "EV" ? ("EV" as const) : ("PEDAL" as const),
+          boxCapacityLiters: Number(boxCapacity),
+        }
+      : {
           vehicleClass,
+          ...(vehicleClass === "BIKE"
+            ? { bikeType: "MOTORCYCLE" as const }
+            : {}),
           plateNumber: plateNumber.trim().toUpperCase(),
           makeModel: makeModel.trim(),
-          fuelType,
+          fuelType: fuelType === "PEDAL" ? ("PMS" as const) : fuelType,
           boxCapacityLiters: Number(boxCapacity),
           roadworthinessExpiry,
           insuranceExpiry,
-        },
+        };
+
+    setSubmitting(true);
+    try {
+      const res = await api.post("/auth/kyc/rider", {
+        guarantor1Name: guarantor1Name.trim(),
+        guarantor1Phone: toE164Nigeria(guarantor1Phone),
+        vehicle: vehiclePayload,
       });
+
+      const assignedTag = res?.data?.data?.vehicle?.fleet_tag as
+        | string
+        | null
+        | undefined;
 
       await fetchMe();
       toast.success(
         "Profile submitted",
-        "Your vehicle and guarantor details are now under review."
+        assignedTag
+          ? `Cycle Tag ${assignedTag} assigned. Your profile is now under review.`
+          : "Your vehicle and guarantor details are now under review."
       );
       router.replace("/(rider)/radar");
     } catch (err: unknown) {
@@ -364,34 +475,126 @@ export default function RiderOnboardingScreen() {
                 </View>
               </View>
 
-              <Input
-                label="Plate number"
-                placeholder="e.g. KJA-482XY"
-                value={plateNumber}
-                onChangeText={(t) => setPlateNumber(t.toUpperCase())}
-                autoCapitalize="characters"
-                maxLength={20}
-              />
+              {/* Motorcycle vs Bicycle Toggle */}
+              {vehicleClass === "BIKE" ? (
+                <View>
+                  <Text className="font-medium text-sm text-obsidian mb-2">
+                    Bike type
+                  </Text>
+                  <View className="flex-row gap-2">
+                    {BIKE_TYPE_OPTIONS.map((opt) => {
+                      const selected = bikeType === opt.key;
+                      return (
+                        <Pressable
+                          key={opt.key}
+                          onPress={() => handleSelectBikeType(opt.key)}
+                          className={`flex-1 px-3.5 py-3 rounded-xl border ${
+                            selected
+                              ? "bg-obsidian border-obsidian"
+                              : "bg-surface-subtle border-surface-border"
+                          }`}
+                        >
+                          <View className="flex-row items-center justify-between">
+                            <Text
+                              className={`font-semibold text-xs ${
+                                selected ? "text-surface" : "text-obsidian"
+                              }`}
+                            >
+                              {opt.label}
+                            </Text>
+                            {selected ? (
+                              <Check size={13} color="#FFFFFF" strokeWidth={2.5} />
+                            ) : null}
+                          </View>
+                          <Text
+                            className={`font-sans text-[11px] mt-0.5 ${
+                              selected ? "text-surface/75" : "text-slate-secondary"
+                            }`}
+                          >
+                            {opt.desc}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
 
-              <Input
-                label="Make & model"
-                placeholder={
-                  vehicleClass === "TRUCK"
-                    ? "e.g. Iveco Daily Box Truck"
-                    : vehicleClass === "MINI_VAN"
-                      ? "e.g. Suzuki Every Cargo"
-                      : "e.g. Bajaj Boxer BM 150"
-                }
-                value={makeModel}
-                onChangeText={setMakeModel}
-              />
+              {/* Bicycle Info Callout */}
+              {isBicycle ? (
+                <View className="p-3.5 rounded-xl border border-surface-border bg-surface-subtle">
+                  <Text className="font-semibold text-xs text-obsidian">
+                    No plate number or vehicle papers required
+                  </Text>
+                  <Text className="font-sans text-xs text-slate-secondary mt-1 leading-5">
+                    Senddly assigns a unique Cycle Tag (e.g. CYC-1001) for pickup
+                    handover and routes short intra-city trips (up to 5 km pedal,
+                    8 km e-bike; no fragile orders).
+                  </Text>
+                </View>
+              ) : (
+                <Input
+                  label="Plate number"
+                  placeholder="e.g. KJA-482XY"
+                  value={plateNumber}
+                  onChangeText={(t) => setPlateNumber(t.toUpperCase())}
+                  autoCapitalize="characters"
+                  maxLength={20}
+                />
+              )}
+
+              <View className="gap-2.5">
+                <Input
+                  label={isBicycle ? "Bicycle type / model" : "Make & model"}
+                  placeholder={
+                    isBicycle
+                      ? "e.g. City / Commuter Bicycle"
+                      : vehicleClass === "TRUCK"
+                        ? "e.g. Iveco Daily Box Truck"
+                        : vehicleClass === "MINI_VAN"
+                          ? "e.g. Suzuki Every Cargo"
+                          : "e.g. Bajaj Boxer BM 150"
+                  }
+                  value={makeModel}
+                  onChangeText={setMakeModel}
+                />
+                {isBicycle ? (
+                  <View className="flex-row flex-wrap gap-2">
+                    {BICYCLE_PRESETS.map((preset) => {
+                      const active = makeModel === preset;
+                      return (
+                        <Pressable
+                          key={preset}
+                          onPress={() => {
+                            setMakeModel(preset);
+                            if (preset === "E-Bike") setFuelType("EV");
+                          }}
+                          className={`px-3 py-1.5 rounded-full border ${
+                            active
+                              ? "bg-obsidian border-obsidian"
+                              : "bg-surface-subtle border-surface-border"
+                          }`}
+                        >
+                          <Text
+                            className={`font-medium text-xs ${
+                              active ? "text-surface" : "text-obsidian"
+                            }`}
+                          >
+                            {preset}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+              </View>
 
               <View>
                 <Text className="font-medium text-sm text-obsidian mb-2">
-                  Fuel type
+                  {isBicycle ? "Power type" : "Fuel type"}
                 </Text>
                 <View className="flex-row gap-2">
-                  {FUEL_OPTIONS.map((opt) => {
+                  {activeFuelOptions.map((opt) => {
                     const selected = fuelType === opt.key;
                     return (
                       <Pressable
@@ -417,36 +620,73 @@ export default function RiderOnboardingScreen() {
               </View>
 
               <Input
-                label="Cargo capacity (liters)"
-                placeholder="e.g. 55"
+                label={
+                  isBicycle
+                    ? "Delivery bag / carrier capacity (liters)"
+                    : "Cargo capacity (liters)"
+                }
+                placeholder={isBicycle ? "e.g. 30" : "e.g. 55"}
                 value={boxCapacity}
                 onChangeText={(t) => setBoxCapacity(t.replace(/\D/g, ""))}
                 keyboardType="number-pad"
-                maxLength={5}
+                maxLength={isBicycle ? 3 : 5}
               />
 
-              <View className="flex-row gap-3">
-                <View className="flex-1">
-                  <Input
-                    label="Roadworthiness expiry"
-                    placeholder="YYYY-MM-DD"
-                    value={roadworthinessExpiry}
-                    onChangeText={(t) => setRoadworthinessExpiry(formatIsoDateInput(t))}
-                    keyboardType="number-pad"
-                    maxLength={10}
-                  />
+              {isBicycle ? (
+                <Pressable
+                  onPress={() => setBicycleSafetyConfirmed((prev) => !prev)}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: bicycleSafetyConfirmed }}
+                  className={`flex-row items-start gap-3 p-3.5 rounded-xl border ${
+                    bicycleSafetyConfirmed
+                      ? "border-obsidian bg-surface-subtle"
+                      : "border-surface-border bg-surface"
+                  }`}
+                >
+                  <View
+                    className={`w-5 h-5 mt-0.5 rounded-md border items-center justify-center ${
+                      bicycleSafetyConfirmed
+                        ? "bg-obsidian border-obsidian"
+                        : "bg-surface border-surface-border"
+                    }`}
+                  >
+                    {bicycleSafetyConfirmed ? (
+                      <Check size={13} color="#FFFFFF" strokeWidth={2.8} />
+                    ) : null}
+                  </View>
+                  <Text className="flex-1 font-sans text-xs text-obsidian leading-5">
+                    I ride with a helmet, rear reflector or light, and a secure
+                    bag/carrier to protect parcels during intra-city trips.
+                  </Text>
+                </Pressable>
+              ) : (
+                <View className="flex-row gap-3">
+                  <View className="flex-1">
+                    <Input
+                      label="Roadworthiness expiry"
+                      placeholder="YYYY-MM-DD"
+                      value={roadworthinessExpiry}
+                      onChangeText={(t) =>
+                        setRoadworthinessExpiry(formatIsoDateInput(t))
+                      }
+                      keyboardType="number-pad"
+                      maxLength={10}
+                    />
+                  </View>
+                  <View className="flex-1">
+                    <Input
+                      label="Insurance expiry"
+                      placeholder="YYYY-MM-DD"
+                      value={insuranceExpiry}
+                      onChangeText={(t) =>
+                        setInsuranceExpiry(formatIsoDateInput(t))
+                      }
+                      keyboardType="number-pad"
+                      maxLength={10}
+                    />
+                  </View>
                 </View>
-                <View className="flex-1">
-                  <Input
-                    label="Insurance expiry"
-                    placeholder="YYYY-MM-DD"
-                    value={insuranceExpiry}
-                    onChangeText={(t) => setInsuranceExpiry(formatIsoDateInput(t))}
-                    keyboardType="number-pad"
-                    maxLength={10}
-                  />
-                </View>
-              </View>
+              )}
             </View>
           ) : null}
 

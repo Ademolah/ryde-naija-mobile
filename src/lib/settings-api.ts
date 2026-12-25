@@ -1,5 +1,10 @@
 import { api } from "@/lib/api";
-import type { UserRole, VehicleClass } from "@/store/auth.store";
+import type {
+  BikeType,
+  UserRole,
+  VehicleClass,
+  VehicleFuelType,
+} from "@/store/auth.store";
 
 export type NavAppPreference = "GOOGLE_MAPS" | "WAZE" | "APPLE_MAPS";
 
@@ -58,12 +63,14 @@ export interface SettingsBankAccount {
 export interface RiderVehicleInfo {
   id: string;
   vehicleClass: VehicleClass;
-  plateNumber: string;
+  bikeType?: BikeType | null;
+  plateNumber: string | null;
+  fleetTag?: string | null;
   makeModel: string;
-  fuelType: string;
+  fuelType: VehicleFuelType | string;
   boxCapacityLiters: number;
-  roadworthinessExpiry: string;
-  insuranceExpiry: string;
+  roadworthinessExpiry: string | null;
+  insuranceExpiry: string | null;
   isBoxInspected: boolean;
 }
 
@@ -120,7 +127,8 @@ export interface CreateChangeRequestPayload {
     firstName?: string;
     lastName?: string;
     vehicleClass?: VehicleClass;
-    plateNumber?: string;
+    bikeType?: BikeType | null;
+    plateNumber?: string | null;
     makeModel?: string;
     cityCode?: string;
   };

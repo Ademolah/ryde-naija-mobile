@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
   Linking,
+  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -33,7 +34,12 @@ import { api } from "@/lib/api";
 import { toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
-import { useAuthStore } from "@/store/auth.store";
+import {
+  useAuthStore,
+  type BikeType,
+  type VehicleClass,
+  type VehicleFuelType,
+} from "@/store/auth.store";
 import { Coordinate, LiveMap } from "@/components/LiveMap";
 import {
   PaystackCheckoutModal,
@@ -44,7 +50,6 @@ import { Button } from "@/components/ui/Button";
 
 type TripStage = "pickup" | "in_transit" | "dropoff";
 type CityCode = "LOS" | "ABV" | "PHC";
-type VehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
 type PaymentMethod = "WALLET" | "CARD" | "BANK_TRANSFER" | "POD_ESCROW";
 type PaymentStatus =
   | "UNPAID"
@@ -94,6 +99,7 @@ const VALID_PAYMENT_STATUSES = new Set<PaymentStatus>([
 ]);
 
 function parseAmount(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined || value === "") return fallback;
   const num = Number(value);
   return Number.isFinite(num) && num >= 0 ? num : fallback;
 }
@@ -241,12 +247,13 @@ function distanceKmBetween(a: Coordinate, b: Coordinate): number {
   return earthRadiusKm * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
-function formatDistanceAndEta(distanceKm: number): string {
+function formatDistanceAndEta(distanceKm: number, isBicycle: boolean): string {
   const distanceLabel =
     distanceKm < 1
       ? `${Math.max(50, Math.round(distanceKm * 1000))} m`
       : `${distanceKm.toFixed(1)} km`;
-  const etaMinutes = Math.max(1, Math.round((distanceKm / 22) * 60));
+  const speedKmh = isBicycle ? 14 : 22;
+  const etaMinutes = Math.max(1, Math.round((distanceKm / speedKmh) * 60));
   return `${etaMinutes} min · ${distanceLabel}`;
 }
 
@@ -364,21 +371,30 @@ export default function ActiveTripScreen() {
   const deliveryId = Array.isArray(id) ? id[0] : id;
 
   const user = useAuthStore((s) => s.user);
+  const preferredNavApp = useAuthStore(
+    (s) => s.preferences?.preferredNavApp ?? "GOOGLE_MAPS"
+  );
   const riderMeta = user as
     | (typeof user & {
         city_code?: CityCode;
-        vehicle_class?: VehicleClass;
         rider_profile?: { city_code?: CityCode; vehicle_class?: VehicleClass };
       })
     | null;
   const fallbackCity: CityCode =
     riderMeta?.city_code ?? riderMeta?.rider_profile?.city_code ?? "LOS";
   const fallbackVehicle: VehicleClass =
-    riderMeta?.vehicle_class ?? riderMeta?.rider_profile?.vehicle_class ?? "BIKE";
+    user?.vehicle_class ?? riderMeta?.rider_profile?.vehicle_class ?? "BIKE";
+  const bikeType: BikeType | null = user?.bike_type ?? null;
+  const fuelType: VehicleFuelType | undefined = user?.vehicle_fuel_type;
 
   const [hydrating, setHydrating] = useState(true);
   const [stage, setStage] = useState<TripStage>("pickup");
   const [delivery, setDelivery] = useState<DeliveryDetails | null>(null);
+  const deliveryRef = useRef<DeliveryDetails | null>(null);
+  useEffect(() => {
+    deliveryRef.current = delivery;
+  }, [delivery]);
+
   const [riderLocation, setRiderLocation] = useState<Coordinate | null>(null);
   const [riderHeading, setRiderHeading] = useState<number>(0);
   const [sheetHeight, setSheetHeight] = useState(340);
@@ -389,6 +405,10 @@ export default function ActiveTripScreen() {
   const [uploading, setUploading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+
+  const isBicycle =
+    (delivery?.vehicleClass ?? fallbackVehicle) === "BIKE" &&
+    bikeType === "BICYCLE";
 
   const paymentComplete = useMemo(
     () => isPaymentComplete(delivery),
@@ -409,21 +429,18 @@ export default function ActiveTripScreen() {
 
     if (error || !data) return null;
 
-    let mapped: DeliveryDetails | null = null;
-    setDelivery((prev) => {
-      mapped = mapRowToDetails(
-        data as Record<string, unknown>,
-        deliveryId,
-        fallbackCity,
-        fallbackVehicle,
-        prev
-      );
-      return mapped;
-    });
+    const mapped = mapRowToDetails(
+      data as Record<string, unknown>,
+      deliveryId,
+      fallbackCity,
+      fallbackVehicle,
+      deliveryRef.current
+    );
+    deliveryRef.current = mapped;
+    setDelivery(mapped);
     return mapped;
   }, [deliveryId, fallbackCity, fallbackVehicle]);
 
-  // Hydrate delivery state from Supabase so reloads mid-trip resume accurately
   useEffect(() => {
     let mounted = true;
 
@@ -458,6 +475,7 @@ export default function ActiveTripScreen() {
             fallbackCity,
             fallbackVehicle
           );
+          deliveryRef.current = details;
           setDelivery(details);
 
           if (details.status === "DELIVERED") {
@@ -499,7 +517,6 @@ export default function ActiveTripScreen() {
     };
   }, [deliveryId, fallbackCity, fallbackVehicle, router]);
 
-  // Listen for real-time cancellation, payment confirmation, and refund updates
   useEffect(() => {
     if (!deliveryId) return;
     let mounted = true;
@@ -508,6 +525,7 @@ export default function ActiveTripScreen() {
     const joinRoom = () => {
       if (socketRef && mounted) {
         socketRef.emit("delivery:room:join", deliveryId);
+        void refreshDeliveryFromDb();
       }
     };
 
@@ -604,13 +622,14 @@ export default function ActiveTripScreen() {
     };
   }, [deliveryId, refreshDeliveryFromDb, router]);
 
-  // Stream rider GPS to both local dark map and backend socket
+  // Stream rider GPS to local dark map and backend socket (with overlap guard)
   const cityCode = delivery?.cityCode ?? fallbackCity;
   const vehicleClass = delivery?.vehicleClass ?? fallbackVehicle;
 
   useEffect(() => {
     let mounted = true;
     let timer: ReturnType<typeof setInterval> | null = null;
+    let gpsInFlight = false;
 
     const startTracking = async () => {
       const { status } = await Location.requestForegroundPermissionsAsync();
@@ -620,7 +639,8 @@ export default function ActiveTripScreen() {
       if (!mounted) return;
 
       const emitLocation = async () => {
-        if (!mounted) return;
+        if (!mounted || gpsInFlight) return;
+        gpsInFlight = true;
         try {
           const loc = await Location.getCurrentPositionAsync({
             accuracy: Location.Accuracy.High,
@@ -631,14 +651,16 @@ export default function ActiveTripScreen() {
             lat: loc.coords.latitude,
             lng: loc.coords.longitude,
           };
-          setRiderLocation(coords);
-
-          if (
+          const validHeading =
             typeof loc.coords.heading === "number" &&
             Number.isFinite(loc.coords.heading) &&
             loc.coords.heading >= 0
-          ) {
-            setRiderHeading(loc.coords.heading);
+              ? loc.coords.heading
+              : undefined;
+
+          setRiderLocation(coords);
+          if (validHeading !== undefined) {
+            setRiderHeading(validHeading);
           }
 
           socket.emit("courier:location:update", {
@@ -646,9 +668,14 @@ export default function ActiveTripScreen() {
             lat: coords.lat,
             lng: coords.lng,
             vehicleClass,
+            ...(bikeType ? { bikeType } : {}),
+            ...(fuelType ? { fuelType } : {}),
+            ...(validHeading !== undefined ? { heading: validHeading } : {}),
           });
         } catch {
           // Ignore transient GPS read glitches during polling
+        } finally {
+          gpsInFlight = false;
         }
       };
 
@@ -667,37 +694,53 @@ export default function ActiveTripScreen() {
         timer = null;
       }
     };
-  }, [cityCode, vehicleClass]);
+  }, [cityCode, vehicleClass, bikeType, fuelType]);
 
   const etaPillText = useMemo(() => {
     if (!delivery?.dropoff) return null;
     const origin = riderLocation ?? delivery.pickup;
     if (!origin) return null;
-    return formatDistanceAndEta(distanceKmBetween(origin, delivery.dropoff));
-  }, [riderLocation, delivery?.dropoff, delivery?.pickup]);
+    return formatDistanceAndEta(
+      distanceKmBetween(origin, delivery.dropoff),
+      isBicycle
+    );
+  }, [riderLocation, delivery?.dropoff, delivery?.pickup, isBicycle]);
 
   const handleOpenNavigation = useCallback(async () => {
-    const dest = delivery?.dropoff
-      ? `${delivery.dropoff.lat},${delivery.dropoff.lng}`
-      : delivery?.dropoffAddress
-        ? encodeURIComponent(delivery.dropoffAddress)
-        : null;
+    const targetCoord =
+      stage === "pickup" ? delivery?.pickup : delivery?.dropoff;
+    const targetAddress =
+      stage === "pickup" ? delivery?.pickupAddress : delivery?.dropoffAddress;
 
-    if (!dest) {
+    if (!targetCoord && !targetAddress) {
       toast.warning(
         "Destination unavailable",
-        "No drop-off coordinates or address were found for this delivery."
+        `No ${stage === "pickup" ? "pickup" : "drop-off"} coordinates or address were found.`
       );
       return;
     }
 
-    const url = `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=driving`;
+    const dest = targetCoord
+      ? `${targetCoord.lat},${targetCoord.lng}`
+      : encodeURIComponent(targetAddress!);
+
+    const googleUrl = `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=${isBicycle ? "bicycling" : "driving"}`;
+    const primaryUrl =
+      preferredNavApp === "WAZE"
+        ? `https://waze.com/ul?${targetCoord ? `ll=${dest}` : `q=${dest}`}&navigate=yes`
+        : preferredNavApp === "APPLE_MAPS" && Platform.OS === "ios"
+          ? `maps://?daddr=${dest}&dirflg=d`
+          : googleUrl;
+
     try {
-      await Linking.openURL(url);
+      const canOpen = await Linking.canOpenURL(primaryUrl);
+      await Linking.openURL(canOpen ? primaryUrl : googleUrl);
     } catch {
-      toast.error("Could not open maps", "Please open your maps app manually.");
+      await Linking.openURL(googleUrl).catch(() =>
+        toast.error("Could not open maps", "Please open your maps app manually.")
+      );
     }
-  }, [delivery?.dropoff, delivery?.dropoffAddress]);
+  }, [stage, delivery, preferredNavApp, isBicycle]);
 
   const handleCallRecipient = useCallback(async () => {
     const raw = delivery?.recipientPhone ?? "";
@@ -864,15 +907,15 @@ export default function ActiveTripScreen() {
 
         const returned = res?.data?.data as Record<string, unknown> | undefined;
         if (returned && deliveryId) {
-          setDelivery((prev) =>
-            mapRowToDetails(
-              returned,
-              deliveryId,
-              prev?.cityCode ?? fallbackCity,
-              prev?.vehicleClass ?? fallbackVehicle,
-              prev
-            )
+          const mapped = mapRowToDetails(
+            returned,
+            deliveryId,
+            deliveryRef.current?.cityCode ?? fallbackCity,
+            deliveryRef.current?.vehicleClass ?? fallbackVehicle,
+            deliveryRef.current
           );
+          deliveryRef.current = mapped;
+          setDelivery(mapped);
         }
 
         setPin("");
@@ -892,7 +935,7 @@ export default function ActiveTripScreen() {
           },
           {
             headers: {
-              "Idempotency-Key": `dropoff-${deliveryId}-${Date.now()}`,
+              "Idempotency-Key": `dropoff-${deliveryId}`,
             },
           }
         );
@@ -950,7 +993,6 @@ export default function ActiveTripScreen() {
           edgeBottomInset={sheetHeight}
         />
 
-        {/* Floating Top HUD */}
         <View
           style={[
             styles.topHud,
@@ -977,7 +1019,6 @@ export default function ActiveTripScreen() {
           <View style={{ width: 42 }} />
         </View>
 
-        {/* Floating ETA Callout Pill */}
         {etaPillText ? (
           <View style={[styles.etaBadge, { bottom: sheetHeight + 16 }]}>
             <MapPin size={13} color="#10B981" strokeWidth={2.4} />
@@ -985,7 +1026,6 @@ export default function ActiveTripScreen() {
           </View>
         ) : null}
 
-        {/* Dark Rounded Bottom Sheet */}
         <View
           onLayout={(e) => {
             const measured = Math.round(e.nativeEvent.layout.height);
@@ -1005,7 +1045,6 @@ export default function ActiveTripScreen() {
             {delivery?.dropoffAddress ?? "Proceed to the drop-off location"}
           </Text>
 
-          {/* Compact Payment Status / Collect Strip */}
           {delivery ? (
             paymentComplete ? (
               <View style={styles.darkPaidStrip}>
@@ -1044,7 +1083,6 @@ export default function ActiveTripScreen() {
             )
           ) : null}
 
-          {/* Recipient Card */}
           <View style={styles.recipientCard}>
             <View style={{ flex: 1, paddingRight: 12 }}>
               <Text style={styles.recipientLabel}>Recipient</Text>
@@ -1067,10 +1105,9 @@ export default function ActiveTripScreen() {
             </Pressable>
           </View>
 
-          {/* Actions Row */}
           <View style={styles.actionsRow}>
             <Pressable
-              onPress={handleOpenNavigation}
+              onPress={() => void handleOpenNavigation()}
               style={styles.navigateButton}
             >
               <Navigation size={16} color="#FFFFFF" strokeWidth={2.2} />
@@ -1110,17 +1147,31 @@ export default function ActiveTripScreen() {
         contentContainerStyle={{ paddingBottom: 32 }}
         keyboardShouldPersistTaps="handled"
       >
-        {stage === "dropoff" ? (
+        <View className="flex-row items-center justify-between mb-4">
           <Pressable
-            onPress={() => setStage("in_transit")}
-            className="flex-row items-center gap-2 self-start mb-4 py-1.5"
+            onPress={() =>
+              stage === "dropoff" ? setStage("in_transit") : router.back()
+            }
+            className="flex-row items-center gap-2 py-1.5"
           >
             <ArrowLeft size={16} color="#0B0F19" strokeWidth={2.2} />
             <Text className="font-semibold text-sm text-obsidian">
-              Back to map
+              {stage === "dropoff" ? "Back to map" : "Back"}
             </Text>
           </Pressable>
-        ) : null}
+
+          {stage === "pickup" && (delivery?.pickup || delivery?.pickupAddress) ? (
+            <Pressable
+              onPress={() => void handleOpenNavigation()}
+              className="flex-row items-center gap-1.5 px-3 py-1.5 rounded-full border border-surface-border bg-surface-subtle"
+            >
+              <Navigation size={13} color="#0B0F19" strokeWidth={2.2} />
+              <Text className="font-semibold text-xs text-obsidian">
+                Navigate to pickup
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
 
         <Text className="font-bold text-2xl tracking-tight text-obsidian">
           {stage === "pickup" ? "Confirm pickup" : "Confirm drop-off"}
@@ -1131,7 +1182,18 @@ export default function ActiveTripScreen() {
             : "Verify payment first, then collect the recipient's 4-digit delivery code and handover photo."}
         </Text>
 
-        {/* Drop-off Payment Gate Card */}
+        {stage === "pickup" && delivery?.pickupAddress ? (
+          <View className="flex-row items-center gap-2.5 p-3.5 rounded-xl bg-surface-subtle border border-surface-border mb-5">
+            <MapPin size={15} color="#059669" />
+            <Text
+              numberOfLines={2}
+              className="font-medium text-xs text-obsidian flex-1 leading-4"
+            >
+              {delivery.pickupAddress}
+            </Text>
+          </View>
+        ) : null}
+
         {stage === "dropoff" && delivery ? (
           paymentComplete ? (
             <View style={styles.lightPaidCard}>

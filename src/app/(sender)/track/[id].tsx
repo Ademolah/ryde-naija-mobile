@@ -17,9 +17,11 @@ import {
   ShieldCheck,
 } from "lucide-react-native";
 import { api } from "@/lib/api";
+import { formatCourierVehicleSummary } from "@/lib/auth-routing";
 import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
+import type { BikeType, VehicleClass } from "@/store/auth.store";
 import { LiveMap, type Coordinate } from "@/components/LiveMap";
 import { SenderPaymentPinCard } from "@/components/SenderPaymentPinCard";
 import { useDeliveryPaymentSocket } from "@/hooks/useDeliveryPaymentSocket";
@@ -32,6 +34,13 @@ type PaymentStatus =
   | "REFUND_PENDING"
   | "REFUNDED"
   | "DISPUTED";
+
+interface AssignedVehicleInfo {
+  vehicleClass?: VehicleClass;
+  bikeType?: BikeType | null;
+  plateNumber?: string | null;
+  fleetTag?: string | null;
+}
 
 const VALID_PAYMENT_METHODS = new Set<PaymentMethod>([
   "WALLET",
@@ -46,6 +55,11 @@ const VALID_PAYMENT_STATUSES = new Set<PaymentStatus>([
   "REFUND_PENDING",
   "REFUNDED",
   "DISPUTED",
+]);
+const VALID_VEHICLE_CLASSES = new Set<VehicleClass>([
+  "BIKE",
+  "MINI_VAN",
+  "TRUCK",
 ]);
 
 const STATUS_LABELS: Record<string, string> = {
@@ -65,7 +79,12 @@ const CANCEL_REASONS = [
   "Found another rider",
 ];
 
+function firstParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
 function parseAmount(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined || value === "") return fallback;
   const num = Number(value);
   return Number.isFinite(num) && num >= 0 ? num : fallback;
 }
@@ -177,37 +196,34 @@ function haversineKm(a: Coordinate, b: Coordinate): number {
   return 2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
-function estimateEtaMinutes(distanceKm: number): number {
+function estimateEtaMinutes(distanceKm: number, isBicycle: boolean): number {
   if (distanceKm <= 0.15) return 1;
-  return Math.max(2, Math.round((distanceKm / 22) * 60));
+  const speedKmh = isBicycle ? 14 : 22;
+  return Math.max(2, Math.round((distanceKm / speedKmh) * 60));
 }
 
 export default function LiveTrackingScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { id, trackingCode: paramTrackingCode, pickupPin: paramPickupPin } =
-    useLocalSearchParams<{
-      id: string | string[];
-      trackingCode?: string | string[];
-      pickupPin?: string | string[];
-    }>();
+  const rawParams = useLocalSearchParams<{
+    id: string | string[];
+    trackingCode?: string | string[];
+    pickupPin?: string | string[];
+    riderName?: string | string[];
+    vehicleClass?: string | string[];
+    bikeType?: string | string[];
+    plateNumber?: string | string[];
+    fleetTag?: string | string[];
+  }>();
 
-  const deliveryId = Array.isArray(id) ? id[0] : id;
-  const trackingParam = Array.isArray(paramTrackingCode)
-    ? paramTrackingCode[0]
-    : paramTrackingCode;
-  const pinParam = Array.isArray(paramPickupPin)
-    ? paramPickupPin[0]
-    : paramPickupPin;
-
-  const fallbackPickup: Coordinate = useMemo(
-    () => ({ lat: 6.4474, lng: 3.4723 }),
-    []
-  );
-  const fallbackDropoff: Coordinate = useMemo(
-    () => ({ lat: 6.5244, lng: 3.3792 }),
-    []
-  );
+  const deliveryId = firstParam(rawParams.id);
+  const trackingParam = firstParam(rawParams.trackingCode);
+  const pinParam = firstParam(rawParams.pickupPin);
+  const riderNameParam = firstParam(rawParams.riderName);
+  const rawVehicleClass = firstParam(rawParams.vehicleClass);
+  const rawBikeType = firstParam(rawParams.bikeType);
+  const plateParam = firstParam(rawParams.plateNumber);
+  const fleetTagParam = firstParam(rawParams.fleetTag);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -232,24 +248,33 @@ export default function LiveTrackingScreen() {
   const [deliveryFeeNgn, setDeliveryFeeNgn] = useState(0);
   const [paymentLoaded, setPaymentLoaded] = useState(false);
 
-  const [pickup, setPickup] = useState<Coordinate>(fallbackPickup);
-  const [dropoff, setDropoff] = useState<Coordinate>(fallbackDropoff);
-  const [riderLocation, setRiderLocation] = useState<Coordinate | null>({
-    lat: 6.458,
-    lng: 3.455,
-  });
+  const [vehicleInfo, setVehicleInfo] = useState<AssignedVehicleInfo>(() => ({
+    vehicleClass:
+      rawVehicleClass && VALID_VEHICLE_CLASSES.has(rawVehicleClass as VehicleClass)
+        ? (rawVehicleClass as VehicleClass)
+        : undefined,
+    bikeType:
+      rawBikeType === "BICYCLE" || rawBikeType === "MOTORCYCLE"
+        ? rawBikeType
+        : null,
+    plateNumber: plateParam ?? null,
+    fleetTag: fleetTagParam ?? null,
+  }));
+
+  const [pickup, setPickup] = useState<Coordinate | undefined>(undefined);
+  const [dropoff, setDropoff] = useState<Coordinate | undefined>(undefined);
+  const [riderLocation, setRiderLocation] = useState<Coordinate | null>(null);
   const [heading, setHeading] = useState<number | undefined>(undefined);
   const [cancelling, setCancelling] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(210);
 
-  // Hydrate route, status, payment state, and drop-off PIN from Supabase
   const loadDelivery = useCallback(async () => {
     if (!deliveryId) return;
 
     const { data, error } = await supabase
       .from("deliveries")
       .select(
-        "status, tracking_code, pickup_pin, dropoff_pin, pickup_location, dropoff_location, payment_method, payment_status, is_pod, pod_settled, pod_item_amount, agreed_delivery_fee, sender_offer_fee"
+        "status, tracking_code, pickup_pin, dropoff_pin, pickup_location, dropoff_location, payment_method, payment_status, is_pod, pod_settled, pod_item_amount, agreed_delivery_fee, sender_offer_fee, vehicle_class_requested"
       )
       .eq("id", deliveryId)
       .maybeSingle();
@@ -260,6 +285,16 @@ export default function LiveTrackingScreen() {
 
     if (row.status) {
       const nextStatus = String(row.status);
+      if (nextStatus === "FAIRBAND_OPEN") {
+        router.replace({
+          pathname: "/(sender)/bidding/[id]",
+          params: {
+            id: deliveryId,
+            trackingCode: String(row.tracking_code ?? trackingParam ?? ""),
+          },
+        });
+        return;
+      }
       statusRef.current = nextStatus;
       setStatus(nextStatus);
     }
@@ -271,10 +306,31 @@ export default function LiveTrackingScreen() {
     if (p) setPickup(p);
     if (d) setDropoff(d);
 
-    const rawMethod = String(row.payment_method ?? "WALLET").toUpperCase() as PaymentMethod;
-    const rawPayStatus = String(row.payment_status ?? "UNPAID").toUpperCase() as PaymentStatus;
-    const nextMethod = VALID_PAYMENT_METHODS.has(rawMethod) ? rawMethod : "WALLET";
-    const nextPayStatus = VALID_PAYMENT_STATUSES.has(rawPayStatus) ? rawPayStatus : "UNPAID";
+    const dbVehicleClass = row.vehicle_class_requested
+      ? String(row.vehicle_class_requested)
+      : undefined;
+    if (
+      dbVehicleClass &&
+      VALID_VEHICLE_CLASSES.has(dbVehicleClass as VehicleClass)
+    ) {
+      setVehicleInfo((prev) => ({
+        ...prev,
+        vehicleClass: prev.vehicleClass ?? (dbVehicleClass as VehicleClass),
+      }));
+    }
+
+    const rawMethod = String(
+      row.payment_method ?? "WALLET"
+    ).toUpperCase() as PaymentMethod;
+    const rawPayStatus = String(
+      row.payment_status ?? "UNPAID"
+    ).toUpperCase() as PaymentStatus;
+    const nextMethod = VALID_PAYMENT_METHODS.has(rawMethod)
+      ? rawMethod
+      : "WALLET";
+    const nextPayStatus = VALID_PAYMENT_STATUSES.has(rawPayStatus)
+      ? rawPayStatus
+      : "UNPAID";
     const nextIsPod = Boolean(row.is_pod);
     const nextPodSettled = Boolean(row.pod_settled);
 
@@ -290,9 +346,11 @@ export default function LiveTrackingScreen() {
     const nextIsPaid =
       nextPayStatus === "PAID" || (nextIsPod && nextPodSettled);
 
-    setDropoffPin(nextIsPaid && row.dropoff_pin ? String(row.dropoff_pin) : null);
+    setDropoffPin(
+      nextIsPaid && row.dropoff_pin ? String(row.dropoff_pin) : null
+    );
     setPaymentLoaded(true);
-  }, [deliveryId]);
+  }, [deliveryId, trackingParam, router]);
 
   useEffect(() => {
     void loadDelivery();
@@ -344,7 +402,6 @@ export default function LiveTrackingScreen() {
     void loadDelivery();
   }, [loadDelivery]);
 
-  // Listen for real-time payment, escrow, private PIN, and refund events
   useDeliveryPaymentSocket({
     deliveryId,
     onPaymentConfirmed: handlePaymentConfirmed,
@@ -362,7 +419,29 @@ export default function LiveTrackingScreen() {
     const joinRoom = () => {
       if (socketRef && active) {
         socketRef.emit("delivery:room:join", deliveryId);
+        void loadDelivery();
       }
+    };
+
+    const onAssigned = (payload: {
+      deliveryId: string;
+      vehicleClass?: VehicleClass;
+      bikeType?: BikeType | null;
+      plateNumber?: string | null;
+      fleetTag?: string | null;
+    }) => {
+      if (!active || payload.deliveryId !== deliveryId) return;
+      setVehicleInfo((prev) => ({
+        vehicleClass: payload.vehicleClass ?? prev.vehicleClass,
+        bikeType:
+          payload.bikeType !== undefined ? payload.bikeType : prev.bikeType,
+        plateNumber:
+          payload.plateNumber !== undefined
+            ? payload.plateNumber
+            : prev.plateNumber,
+        fleetTag:
+          payload.fleetTag !== undefined ? payload.fleetTag : prev.fleetTag,
+      }));
     };
 
     const onTelemetry = (payload: {
@@ -407,6 +486,8 @@ export default function LiveTrackingScreen() {
       joinRoom();
       socket.off("connect", joinRoom);
       socket.on("connect", joinRoom);
+      socket.off("delivery:assigned", onAssigned);
+      socket.on("delivery:assigned", onAssigned);
       socket.off("delivery:courier_telemetry", onTelemetry);
       socket.on("delivery:courier_telemetry", onTelemetry);
       socket.off("delivery:status_changed", onStatusChanged);
@@ -418,11 +499,12 @@ export default function LiveTrackingScreen() {
       active = false;
       if (socketRef) {
         socketRef.off("connect", joinRoom);
+        socketRef.off("delivery:assigned", onAssigned);
         socketRef.off("delivery:courier_telemetry", onTelemetry);
         socketRef.off("delivery:status_changed", onStatusChanged);
       }
     };
-  }, [deliveryId]);
+  }, [deliveryId, loadDelivery]);
 
   const isPaid = useMemo(() => {
     if (paymentStatus === "PAID") return true;
@@ -433,13 +515,25 @@ export default function LiveTrackingScreen() {
     ? podItemAmountNgn + deliveryFeeNgn
     : deliveryFeeNgn;
 
+  const isBicycle =
+    vehicleInfo.vehicleClass === "BIKE" && vehicleInfo.bikeType === "BICYCLE";
+
+  const vehicleSummary = formatCourierVehicleSummary({
+    vehicleClass: vehicleInfo.vehicleClass,
+    bikeType: vehicleInfo.bikeType,
+    plateNumber: vehicleInfo.plateNumber,
+    fleetTag: vehicleInfo.fleetTag,
+  });
+
   const isHeadingToPickup =
     status === "ASSIGNED" || status === "RIDER_AT_PICKUP";
   const target = isHeadingToPickup ? pickup : dropoff;
+  const isTerminal = status === "DELIVERED" || status === "CANCELLED";
 
-  const distanceKm = riderLocation ? haversineKm(riderLocation, target) : null;
+  const distanceKm =
+    riderLocation && target ? haversineKm(riderLocation, target) : null;
   const etaMinutes =
-    distanceKm !== null ? estimateEtaMinutes(distanceKm) : null;
+    distanceKm !== null ? estimateEtaMinutes(distanceKm, isBicycle) : null;
 
   const handleShare = async () => {
     try {
@@ -471,7 +565,7 @@ export default function LiveTrackingScreen() {
         { reason: result.choice },
         {
           headers: {
-            "Idempotency-Key": `cancel-${deliveryId}-${Date.now()}`,
+            "Idempotency-Key": `cancel-${deliveryId}`,
           },
         }
       );
@@ -491,7 +585,6 @@ export default function LiveTrackingScreen() {
     <View className="flex-1 bg-surface">
       <StatusBar barStyle="dark-content" />
 
-      {/* Full-bleed Map Hero */}
       <LiveMap
         theme="light"
         fullBleed
@@ -520,9 +613,7 @@ export default function LiveTrackingScreen() {
           <ArrowLeft size={19} color="#0B0F19" strokeWidth={2.2} />
         </Pressable>
 
-        {etaMinutes !== null &&
-        status !== "DELIVERED" &&
-        status !== "CANCELLED" ? (
+        {etaMinutes !== null && !isTerminal ? (
           <View
             className="flex-row items-center gap-2 px-4 h-11 rounded-full bg-obsidian"
             style={styles.hudShadow}
@@ -564,9 +655,7 @@ export default function LiveTrackingScreen() {
           <Text className="font-medium text-xs uppercase tracking-wider text-slate-secondary">
             {trackingCode ? `Order ${trackingCode}` : "Live dispatch"}
           </Text>
-          {distanceKm !== null &&
-          status !== "DELIVERED" &&
-          status !== "CANCELLED" ? (
+          {distanceKm !== null && !isTerminal ? (
             <View className="flex-row items-center gap-1">
               <Navigation size={12} color="#059669" strokeWidth={2.2} />
               <Text className="font-semibold text-xs text-emerald-brand">
@@ -580,6 +669,15 @@ export default function LiveTrackingScreen() {
         <Text className="font-bold text-xl tracking-tight text-obsidian">
           {STATUS_LABELS[status] ?? "In progress"}
         </Text>
+
+        {riderNameParam || vehicleSummary ? (
+          <Text
+            numberOfLines={1}
+            className="font-sans text-xs text-slate-secondary mt-1"
+          >
+            {[riderNameParam, vehicleSummary].filter(Boolean).join(" · ")}
+          </Text>
+        ) : null}
 
         {pickupPin && isHeadingToPickup ? (
           <View className="mt-4 pt-4 border-t border-surface-border flex-row items-center justify-between">
@@ -602,10 +700,7 @@ export default function LiveTrackingScreen() {
           </View>
         ) : null}
 
-        {deliveryId &&
-        paymentLoaded &&
-        status !== "DELIVERED" &&
-        status !== "CANCELLED" ? (
+        {deliveryId && paymentLoaded && !isTerminal ? (
           <View className="mt-4">
             <SenderPaymentPinCard
               deliveryId={deliveryId}
@@ -621,7 +716,7 @@ export default function LiveTrackingScreen() {
           </View>
         ) : null}
 
-        {status === "ASSIGNED" ? (
+        {isHeadingToPickup ? (
           <Pressable
             disabled={cancelling}
             onPress={handleCancel}
@@ -629,6 +724,17 @@ export default function LiveTrackingScreen() {
           >
             <Text className="font-semibold text-sm text-red-600">
               {cancelling ? "Cancelling..." : "Cancel delivery"}
+            </Text>
+          </Pressable>
+        ) : null}
+
+        {isTerminal ? (
+          <Pressable
+            onPress={() => router.replace("/(sender)/home")}
+            className="mt-4 h-11 rounded-xl bg-obsidian items-center justify-center"
+          >
+            <Text className="font-semibold text-sm text-surface">
+              Back to home
             </Text>
           </Pressable>
         ) : null}

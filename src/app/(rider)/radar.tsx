@@ -29,7 +29,7 @@ import {
   X,
 } from "lucide-react-native";
 import { api } from "@/lib/api";
-import { formatVehicleLabel } from "@/lib/auth-routing";
+import { formatCourierVehicleSummary } from "@/lib/auth-routing";
 import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { useAuthStore } from "@/store/auth.store";
@@ -43,6 +43,7 @@ interface DeliveryRequest {
   deliveryId: string;
   trackingCode: string;
   deliveryMode: "EXPRESS" | "SMART_BATCH";
+  packageCategory?: string;
   pickupAddress: string;
   dropoffAddress: string;
   distanceKm: number;
@@ -60,8 +61,8 @@ interface PendingBidState {
   expired: boolean;
 }
 
-const ETA_OPTIONS = [5, 10, 15, 20];
-const DEFAULT_ETA = 10;
+const MOTORIZED_ETA_OPTIONS = [5, 10, 15, 20];
+const BICYCLE_ETA_OPTIONS = [10, 15, 20, 30];
 const FALLBACK_BID_TTL_MS = 15_000;
 
 function extractErrorMessage(err: unknown, fallback: string): string {
@@ -212,6 +213,15 @@ export default function RiderRadarScreen() {
 
   const cityCode: CityCode = "LOS";
   const vehicleClass = user?.vehicle_class;
+  const bikeType = user?.bike_type ?? null;
+  const fuelType = user?.vehicle_fuel_type;
+  const fleetTag = user?.fleet_tag ?? null;
+  const plateNumber = user?.plate_number ?? null;
+  const isBicycle = vehicleClass === "BIKE" && bikeType === "BICYCLE";
+  const bicycleRangeKm = fuelType === "EV" ? 8 : 5;
+  const etaOptions = isBicycle ? BICYCLE_ETA_OPTIONS : MOTORIZED_ETA_OPTIONS;
+  const defaultEta = isBicycle ? 15 : 10;
+
   const kycStatus = String(user?.rider_kyc_status ?? "PENDING").toUpperCase();
   const isApproved = kycStatus === "APPROVED" && Boolean(vehicleClass);
 
@@ -343,6 +353,8 @@ export default function RiderRadarScreen() {
               lat: loc.coords.latitude,
               lng: loc.coords.longitude,
               vehicleClass,
+              bikeType,
+              fuelType,
             });
           } catch {
             // Ignore transient GPS read errors while polling
@@ -370,7 +382,7 @@ export default function RiderRadarScreen() {
         locationTimer = null;
       }
     };
-  }, [isApproved, isOnline, cityCode, vehicleClass, router]);
+  }, [isApproved, isOnline, cityCode, vehicleClass, bikeType, fuelType, router]);
 
   const handleRefreshProfile = useCallback(async () => {
     setIsRefreshing(true);
@@ -484,7 +496,7 @@ export default function RiderRadarScreen() {
     }));
     setEtaDrafts((prev) => ({
       ...prev,
-      [req.deliveryId]: prev[req.deliveryId] ?? DEFAULT_ETA,
+      [req.deliveryId]: prev[req.deliveryId] ?? defaultEta,
     }));
     setExpandedId(req.deliveryId);
   };
@@ -524,11 +536,13 @@ export default function RiderRadarScreen() {
   const showAvatarImage =
     Boolean(user?.profile_photo_url) &&
     failedAvatarUrl !== user?.profile_photo_url;
-  const courierSubtitle = `${cityCode}${
-    vehicleClass
-      ? ` · ${formatVehicleLabel(vehicleClass)}${user?.plate_number ? ` (${user.plate_number})` : ""}`
-      : ""
-  }`;
+  const vehicleSummary = formatCourierVehicleSummary({
+    vehicleClass,
+    bikeType,
+    plateNumber,
+    fleetTag,
+  });
+  const courierSubtitle = `${cityCode}${vehicleSummary ? ` · ${vehicleSummary}` : ""}`;
   const statusBadge: {
     label: string;
     tone: "emerald" | "amber" | "red";
@@ -611,7 +625,9 @@ export default function RiderRadarScreen() {
                 <Text className="font-sans text-xs text-slate-secondary mt-1 leading-5">
                   {kycStatus === "REJECTED"
                     ? "Contact Senddly Support or re-submit your documents to start receiving jobs."
-                    : "Your NIN, guarantor, and vehicle details are being reviewed. You can go online once approved."}
+                    : isBicycle
+                      ? "Your NIN, guarantor, and bicycle details are being reviewed. You can go online once approved."
+                      : "Your NIN, guarantor, and vehicle details are being reviewed. You can go online once approved."}
                 </Text>
               </View>
             </View>
@@ -641,7 +657,9 @@ export default function RiderRadarScreen() {
               {!isApproved
                 ? "Approval required before going online"
                 : isOnline
-                  ? "Receiving delivery requests near you"
+                  ? isBicycle
+                    ? `Receiving short intra-city jobs (up to ${bicycleRangeKm} km)`
+                    : "Receiving delivery requests near you"
                   : "Go online to start seeing jobs"}
             </Text>
           </View>
@@ -668,7 +686,9 @@ export default function RiderRadarScreen() {
             <Text className="font-sans text-xs text-slate-secondary text-center mt-1 leading-5">
               {!isApproved
                 ? "Once approved, pull down to refresh and switch online."
-                : "New delivery requests around your location will appear here instantly."}
+                : isBicycle
+                  ? `Eligible non-fragile trips up to ${bicycleRangeKm} km near you will appear here instantly.`
+                  : "New delivery requests around your location will appear here instantly."}
             </Text>
           </View>
         ) : (
@@ -680,7 +700,7 @@ export default function RiderRadarScreen() {
                 offerDrafts[req.deliveryId] ??
                 String(Math.round(req.senderOfferFee));
               const draftNum = Number(draftText);
-              const draftEta = etaDrafts[req.deliveryId] ?? DEFAULT_ETA;
+              const draftEta = etaDrafts[req.deliveryId] ?? defaultEta;
               const draftValid =
                 draftText.trim() !== "" &&
                 Number.isFinite(draftNum) &&
@@ -820,7 +840,7 @@ export default function RiderRadarScreen() {
                               handleSubmitBid(
                                 req,
                                 req.senderOfferFee,
-                                etaDrafts[req.deliveryId] ?? DEFAULT_ETA
+                                etaDrafts[req.deliveryId] ?? defaultEta
                               )
                             }
                             className="h-12 rounded-xl"
@@ -962,7 +982,7 @@ export default function RiderRadarScreen() {
                               Pickup ETA
                             </Text>
                             <View className="flex-row gap-1.5">
-                              {ETA_OPTIONS.map((mins) => {
+                              {etaOptions.map((mins) => {
                                 const active = draftEta === mins;
                                 return (
                                   <Pressable

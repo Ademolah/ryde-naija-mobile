@@ -63,7 +63,7 @@ import {
   openExternalUrl,
   primitiveStyles,
 } from "@/components/settings/SettingsPrimitives";
-import { formatVehicleLabel } from "@/lib/auth-routing";
+import { formatCourierVehicleSummary } from "@/lib/auth-routing";
 import { confirmAction, toast } from "@/lib/feedback";
 import {
   fetchSettingsSnapshot,
@@ -77,7 +77,7 @@ import {
   type SettingsSnapshot,
   type UserPreferences,
 } from "@/lib/settings-api";
-import { useAuthStore } from "@/store/auth.store";
+import { useAuthStore, type VehicleFuelType } from "@/store/auth.store";
 
 type PrefPatch = Partial<Omit<UserPreferences, "updatedAt">>;
 
@@ -129,14 +129,25 @@ const DEFAULT_ELIGIBILITY: DeletionEligibility = {
   blockers: [],
 };
 
+const VALID_FUEL_TYPES = new Set<VehicleFuelType>(["PMS", "CNG", "EV", "PEDAL"]);
+
 const DEFAULT_RETAINED_NOTICE =
   "Your profile credentials and preferences will be permanently removed. Financial ledger records, completed trip logs, and compliance audit entries may be retained as required by Nigerian financial regulations.";
+
+function toFuelType(value: string | null | undefined): VehicleFuelType | undefined {
+  if (!value) return undefined;
+  const upper = value.toUpperCase() as VehicleFuelType;
+  return VALID_FUEL_TYPES.has(upper) ? upper : undefined;
+}
 
 function formatFuelType(fuel: string | null | undefined): string {
   if (!fuel) return "—";
   const upper = fuel.toUpperCase();
   if (upper === "CNG") return "CNG";
   if (upper === "LPG") return "LPG";
+  if (upper === "EV") return "Electric";
+  if (upper === "PMS") return "Petrol";
+  if (upper === "PEDAL") return "Pedal";
   return upper.charAt(0) + upper.slice(1).toLowerCase();
 }
 
@@ -335,7 +346,10 @@ export default function RiderSettingsScreen() {
           rider_kyc_status: data.rider?.kycStatus,
           vehicle_id: data.rider?.vehicle?.id,
           vehicle_class: data.rider?.vehicle?.vehicleClass,
-          plate_number: data.rider?.vehicle?.plateNumber,
+          bike_type: data.rider?.vehicle?.bikeType ?? null,
+          vehicle_fuel_type: toFuelType(data.rider?.vehicle?.fuelType),
+          plate_number: data.rider?.vehicle?.plateNumber ?? null,
+          fleet_tag: data.rider?.vehicle?.fleetTag ?? null,
           vehicle_make_model: data.rider?.vehicle?.makeModel,
         });
       } catch (err) {
@@ -402,6 +416,8 @@ export default function RiderSettingsScreen() {
   const prefs = snapshot?.preferences ?? null;
   const rider = snapshot?.rider ?? null;
   const vehicle = rider?.vehicle ?? null;
+  const isBicycle =
+    vehicle?.vehicleClass === "BIKE" && vehicle?.bikeType === "BICYCLE";
   const bankAccount = snapshot?.bankAccount ?? null;
   const openRequests = snapshot?.openChangeRequests ?? [];
   const kycLabel = getKycLabel(
@@ -531,16 +547,15 @@ export default function RiderSettingsScreen() {
           );
         }
       } catch (err) {
-        setSnapshot((prev) => {
-          if (!prev) return prev;
-          const reverted: UserPreferences = {
-            ...prev.preferences,
-            ...rollback,
-          };
-          prefsRef.current = reverted;
-          setPreferences(reverted);
-          return { ...prev, preferences: reverted };
-        });
+        const reverted: UserPreferences = {
+          ...(prefsRef.current ?? previous),
+          ...rollback,
+        };
+        prefsRef.current = reverted;
+        setPreferences(reverted);
+        setSnapshot((prev) =>
+          prev ? { ...prev, preferences: reverted } : prev
+        );
         toast.error(
           "Could not save preference",
           extractApiError(err, "Please try again in a moment.")
@@ -662,12 +677,17 @@ export default function RiderSettingsScreen() {
     .join(" · ");
 
   const complianceItems = rider
-    ? [
-        { label: "Driver's license", ok: rider.documents.hasLicense },
-        { label: "LASDRI card", ok: rider.documents.hasLasdri },
-        { label: "LASSRA ID", ok: rider.documents.hasLassra },
-        { label: "Goods-in-Transit", ok: rider.goodsInTransitVerified },
-      ]
+    ? isBicycle
+      ? [
+          { label: "Cycle Tag issued", ok: Boolean(vehicle?.fleetTag) },
+          { label: "LASSRA ID (optional)", ok: rider.documents.hasLassra },
+        ]
+      : [
+          { label: "Driver's license", ok: rider.documents.hasLicense },
+          { label: "LASDRI card", ok: rider.documents.hasLasdri },
+          { label: "LASSRA ID", ok: rider.documents.hasLassra },
+          { label: "Goods-in-Transit", ok: rider.goodsInTransitVerified },
+        ]
     : [];
 
   if (loading && !snapshot) {
@@ -760,7 +780,7 @@ export default function RiderSettingsScreen() {
           </View>
         </Pressable>
 
-        {/* Courier Stats Bar (monochrome Uber style) */}
+        {/* Courier Stats Bar */}
         {rider ? (
           <View style={styles.statsBar}>
             <View style={styles.statCell}>
@@ -830,8 +850,13 @@ export default function RiderSettingsScreen() {
             <>
               <SettingsRow
                 icon={<Truck size={18} color="#111827" strokeWidth={1.8} />}
-                title={`${formatVehicleLabel(vehicle.vehicleClass)} · ${vehicle.plateNumber}`}
-                subtitle={`${vehicle.makeModel} · ${formatFuelType(vehicle.fuelType)} · ${vehicle.boxCapacityLiters}L box`}
+                title={formatCourierVehicleSummary({
+                  vehicleClass: vehicle.vehicleClass,
+                  bikeType: vehicle.bikeType,
+                  plateNumber: vehicle.plateNumber,
+                  fleetTag: vehicle.fleetTag,
+                })}
+                subtitle={`${vehicle.makeModel} · ${formatFuelType(vehicle.fuelType)} · ${vehicle.boxCapacityLiters}L ${isBicycle ? "bag" : "box"}`}
                 badge={
                   <StatusPill
                     label={vehicle.isBoxInspected ? "Inspected" : "Pending"}
@@ -889,7 +914,7 @@ export default function RiderSettingsScreen() {
             <SettingsRow
               icon={<Truck size={18} color="#111827" strokeWidth={1.8} />}
               title="Complete vehicle onboarding"
-              subtitle="Add your bike, van, or truck to start receiving jobs"
+              subtitle="Add your motorcycle, bicycle, van, or truck to start receiving jobs"
               badge={<StatusPill label="Setup" tone="amber" />}
               onPress={() => router.push("/(auth)/rider-onboarding")}
             />
@@ -899,7 +924,9 @@ export default function RiderSettingsScreen() {
             <>
               <SettingsDivider />
               <View style={styles.complianceSection}>
-                <Text style={styles.complianceLabel}>Compliance documents</Text>
+                <Text style={styles.complianceLabel}>
+                  {isBicycle ? "Bicycle compliance" : "Compliance documents"}
+                </Text>
                 <View style={styles.complianceGrid}>
                   {complianceItems.map((doc) => (
                     <View key={doc.label} style={styles.complianceItem}>

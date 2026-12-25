@@ -13,10 +13,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, Clock, Star } from "lucide-react-native";
 import { api } from "@/lib/api";
+import { formatCourierVehicleSummary } from "@/lib/auth-routing";
 import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
-// Adjust this path if LiveMap lives in a subfolder (e.g. "@/components/map/LiveMap")
+import type { BikeType, VehicleClass } from "@/store/auth.store";
 import { Coordinate, LiveMap } from "@/components/LiveMap";
 import { Button } from "@/components/ui/Button";
 
@@ -32,6 +33,12 @@ interface IncomingBidPayload {
   ttlMs?: number;
   serverTime?: string;
   senderOfferFee?: number;
+  vehicleClass?: VehicleClass;
+  bikeType?: BikeType | null;
+  vehicleFuelType?: string | null;
+  plateNumber?: string | null;
+  fleetTag?: string | null;
+  vehicleMakeModel?: string;
 }
 
 interface ActiveBid extends IncomingBidPayload {
@@ -51,6 +58,14 @@ interface DeliverySummary {
 }
 
 const FALLBACK_BID_TTL_MS = 15_000;
+
+const ACTIVE_TRACKING_STATUSES = [
+  "ASSIGNED",
+  "RIDER_AT_PICKUP",
+  "PICKED_UP",
+  "IN_TRANSIT",
+  "RIDER_AT_DROPOFF",
+];
 
 const CANCEL_REASONS: string[] = [
   "Changed my mind",
@@ -383,108 +398,115 @@ export default function BiddingScreen() {
     ? paramTrackingCode[0]
     : paramTrackingCode;
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const [delivery, setDelivery] = useState<DeliverySummary | null>(null);
   const [bids, setBids] = useState<ActiveBid[]>([]);
+  const bidsRef = useRef<ActiveBid[]>([]);
+  useEffect(() => {
+    bidsRef.current = bids;
+  }, [bids]);
+
   const [hadExpiredBid, setHadExpiredBid] = useState(false);
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(290);
 
-  // Hydrate delivery route & sender offer from Supabase using verified column names
-  useEffect(() => {
-    let mounted = true;
+  const loadDelivery = useCallback(async () => {
+    if (!deliveryId) return;
 
-    const loadDelivery = async () => {
-      if (!deliveryId) return;
+    const { data, error } = await supabase
+      .from("deliveries")
+      .select(
+        "id, status, tracking_code, delivery_mode, distance_km, sender_offer_fee, pickup_address, dropoff_address, pickup_location, dropoff_location"
+      )
+      .eq("id", deliveryId)
+      .maybeSingle();
 
-      const { data, error } = await supabase
-        .from("deliveries")
-        .select(
-          "id, status, tracking_code, delivery_mode, distance_km, sender_offer_fee, pickup_address, dropoff_address, pickup_location, dropoff_location"
-        )
-        .eq("id", deliveryId)
-        .maybeSingle();
-
-      if (!mounted || error || !data) {
-        if (__DEV__ && error) {
-          console.warn("[BIDDING] hydrate error:", error.message);
-        }
-        return;
+    if (!mountedRef.current || error || !data) {
+      if (__DEV__ && error) {
+        console.warn("[BIDDING] hydrate error:", error.message);
       }
+      return;
+    }
 
-      const status = String(data.status ?? "FAIRBAND_OPEN");
-      if (
-        [
-          "ASSIGNED",
-          "RIDER_AT_PICKUP",
-          "PICKED_UP",
-          "IN_TRANSIT",
-          "RIDER_AT_DROPOFF",
-        ].includes(status)
-      ) {
-        router.replace({
-          pathname: "/(sender)/track/[id]",
-          params: {
-            id: deliveryId,
-            trackingCode: String(data.tracking_code ?? trackingParam ?? ""),
-          },
-        });
-        return;
-      }
-
-      if (status === "CANCELLED") {
-        toast.warning(
-          "Request cancelled",
-          "This delivery request is already closed."
-        );
-        router.replace("/(sender)/home");
-        return;
-      }
-
-      if (status === "DELIVERED") {
-        router.replace("/(sender)/home");
-        return;
-      }
-
-      setDelivery({
-        trackingCode: data.tracking_code
-          ? String(data.tracking_code)
-          : trackingParam,
-        deliveryMode: data.delivery_mode
-          ? String(data.delivery_mode)
-          : undefined,
-        distanceKm:
-          data.distance_km !== null && data.distance_km !== undefined
-            ? Number(data.distance_km)
-            : undefined,
-        senderOfferFee:
-          data.sender_offer_fee !== null && data.sender_offer_fee !== undefined
-            ? Number(data.sender_offer_fee)
-            : undefined,
-        pickupAddress: data.pickup_address
-          ? String(data.pickup_address)
-          : undefined,
-        dropoffAddress: data.dropoff_address
-          ? String(data.dropoff_address)
-          : undefined,
-        pickup: parseLocation(data.pickup_location),
-        dropoff: parseLocation(data.dropoff_location),
+    const status = String(data.status ?? "FAIRBAND_OPEN");
+    if (ACTIVE_TRACKING_STATUSES.includes(status)) {
+      router.replace({
+        pathname: "/(sender)/track/[id]",
+        params: {
+          id: deliveryId,
+          trackingCode: String(data.tracking_code ?? trackingParam ?? ""),
+        },
       });
-    };
+      return;
+    }
 
-    void loadDelivery();
-    return () => {
-      mounted = false;
-    };
+    if (status === "CANCELLED") {
+      toast.warning(
+        "Request cancelled",
+        "This delivery request is already closed."
+      );
+      router.replace("/(sender)/home");
+      return;
+    }
+
+    if (status === "DELIVERED") {
+      router.replace("/(sender)/home");
+      return;
+    }
+
+    setDelivery({
+      trackingCode: data.tracking_code
+        ? String(data.tracking_code)
+        : trackingParam,
+      deliveryMode: data.delivery_mode
+        ? String(data.delivery_mode)
+        : undefined,
+      distanceKm:
+        data.distance_km !== null && data.distance_km !== undefined
+          ? Number(data.distance_km)
+          : undefined,
+      senderOfferFee:
+        data.sender_offer_fee !== null && data.sender_offer_fee !== undefined
+          ? Number(data.sender_offer_fee)
+          : undefined,
+      pickupAddress: data.pickup_address
+        ? String(data.pickup_address)
+        : undefined,
+      dropoffAddress: data.dropoff_address
+        ? String(data.dropoff_address)
+        : undefined,
+      pickup: parseLocation(data.pickup_location),
+      dropoff: parseLocation(data.dropoff_location),
+    });
   }, [deliveryId, trackingParam, router]);
 
-  // Listen for live incoming rider offers with proper listener cleanup
   useEffect(() => {
-    let mounted = true;
+    void loadDelivery();
+  }, [loadDelivery]);
+
+  // Listen for live incoming rider offers + reconnect sync
+  useEffect(() => {
+    if (!deliveryId) return;
+    let active = true;
     let socketRef: Awaited<ReturnType<typeof getSocket>> | null = null;
 
+    const joinRoom = () => {
+      if (socketRef && active) {
+        socketRef.emit("delivery:room:join", deliveryId);
+        void loadDelivery();
+      }
+    };
+
     const onBidReceived = (payload: IncomingBidPayload) => {
-      if (!mounted || payload.deliveryId !== deliveryId) return;
+      if (!active || payload.deliveryId !== deliveryId) return;
 
       const serverNowMs = payload.serverTime
         ? Date.parse(payload.serverTime)
@@ -523,37 +545,70 @@ export default function BiddingScreen() {
       ]);
     };
 
+    const onStatusChanged = (payload: {
+      deliveryId: string;
+      status: string;
+    }) => {
+      if (!active || payload.deliveryId !== deliveryId) return;
+      if (ACTIVE_TRACKING_STATUSES.includes(payload.status)) {
+        router.replace({
+          pathname: "/(sender)/track/[id]",
+          params: {
+            id: deliveryId,
+            trackingCode: trackingParam ?? delivery?.trackingCode ?? "",
+          },
+        });
+      } else if (payload.status === "CANCELLED") {
+        toast.warning("Request cancelled", "This delivery request is closed.");
+        router.replace("/(sender)/home");
+      } else if (payload.status === "DELIVERED") {
+        router.replace("/(sender)/home");
+      }
+    };
+
+    const onCancelled = (payload: { deliveryId: string }) => {
+      if (!active || payload.deliveryId !== deliveryId) return;
+      toast.warning("Request cancelled", "This delivery request is closed.");
+      router.replace("/(sender)/home");
+    };
+
     const connect = async () => {
-      if (!deliveryId) return;
       const socket = await getSocket();
-      if (!mounted) return;
+      if (!active) return;
       socketRef = socket;
 
-      socket.emit("delivery:room:join", deliveryId);
+      joinRoom();
+      socket.off("connect", joinRoom);
+      socket.on("connect", joinRoom);
       socket.off("delivery:bid:received", onBidReceived);
       socket.on("delivery:bid:received", onBidReceived);
+      socket.off("delivery:status_changed", onStatusChanged);
+      socket.on("delivery:status_changed", onStatusChanged);
+      socket.off("delivery:cancelled", onCancelled);
+      socket.on("delivery:cancelled", onCancelled);
     };
 
     void connect();
     return () => {
-      mounted = false;
+      active = false;
       if (socketRef) {
+        socketRef.off("connect", joinRoom);
         socketRef.off("delivery:bid:received", onBidReceived);
+        socketRef.off("delivery:status_changed", onStatusChanged);
+        socketRef.off("delivery:cancelled", onCancelled);
       }
     };
-  }, [deliveryId]);
+  }, [deliveryId, trackingParam, delivery?.trackingCode, loadDelivery, router]);
 
   const handleExpireBid = useCallback((bidId: string) => {
-    setBids((prev) => {
-      const exists = prev.some((b) => b.bidId === bidId);
-      if (!exists) return prev;
-      setHadExpiredBid(true);
-      return prev.filter((b) => b.bidId !== bidId);
-    });
+    if (!bidsRef.current.some((b) => b.bidId === bidId)) return;
+    setHadExpiredBid(true);
+    setBids((prev) => prev.filter((b) => b.bidId !== bidId));
   }, []);
 
   const handleAccept = async (bidId: string) => {
     if (!deliveryId || cancelling) return;
+    const acceptedBid = bidsRef.current.find((b) => b.bidId === bidId);
     setAcceptingId(bidId);
     try {
       const res = await api.post(
@@ -561,7 +616,7 @@ export default function BiddingScreen() {
         {},
         {
           headers: {
-            "Idempotency-Key": `accept-${bidId}-${Date.now()}`,
+            "Idempotency-Key": `accept-${deliveryId}-${bidId}`,
           },
         }
       );
@@ -574,6 +629,15 @@ export default function BiddingScreen() {
           trackingCode:
             trackingParam ?? delivery?.trackingCode ?? accepted?.tracking_code,
           pickupPin: accepted?.pickup_pin,
+          ...(acceptedBid?.riderName ? { riderName: acceptedBid.riderName } : {}),
+          ...(acceptedBid?.vehicleClass
+            ? { vehicleClass: acceptedBid.vehicleClass }
+            : {}),
+          ...(acceptedBid?.bikeType ? { bikeType: acceptedBid.bikeType } : {}),
+          ...(acceptedBid?.plateNumber
+            ? { plateNumber: acceptedBid.plateNumber }
+            : {}),
+          ...(acceptedBid?.fleetTag ? { fleetTag: acceptedBid.fleetTag } : {}),
         },
       });
     } catch (err: unknown) {
@@ -606,7 +670,7 @@ export default function BiddingScreen() {
         { reason: result.choice },
         {
           headers: {
-            "Idempotency-Key": `cancel-${deliveryId}-${Date.now()}`,
+            "Idempotency-Key": `cancel-${deliveryId}`,
           },
         }
       );
@@ -628,7 +692,6 @@ export default function BiddingScreen() {
     <View style={styles.screen}>
       <StatusBar barStyle="dark-content" />
 
-      {/* Full-Bleed Crisp Light Map */}
       <LiveMap
         theme="light"
         fullBleed
@@ -669,7 +732,7 @@ export default function BiddingScreen() {
         <View style={{ width: 42 }} />
       </View>
 
-      {/* Uber-Style Rounded Bottom Sheet */}
+      {/* Bottom Sheet */}
       <View
         onLayout={(e) => {
           const measured = Math.round(e.nativeEvent.layout.height);
@@ -684,7 +747,6 @@ export default function BiddingScreen() {
       >
         <View style={styles.sheetHandle} />
 
-        {/* Headline + Sweeping Bar */}
         <View className="flex-row items-center justify-between mb-2">
           <View className="flex-1 pr-3">
             <Text className="font-bold text-xl tracking-tight text-obsidian">
@@ -718,7 +780,6 @@ export default function BiddingScreen() {
           <SearchingScanBar />
         </View>
 
-        {/* Compact Route Strip (visible while waiting or single reference) */}
         {delivery?.pickupAddress || delivery?.dropoffAddress ? (
           <View className="px-3.5 py-2.5 rounded-2xl bg-surface-subtle border border-surface-border mb-4 gap-2">
             {delivery.pickupAddress ? (
@@ -751,7 +812,6 @@ export default function BiddingScreen() {
           </View>
         ) : null}
 
-        {/* Incoming Offers List */}
         {bids.length > 0 ? (
           <View className="gap-2.5">
             <ScrollView
@@ -769,6 +829,12 @@ export default function BiddingScreen() {
                 const isCounterHigher = baseOffer !== undefined && delta > 0;
                 const isCounterLower = baseOffer !== undefined && delta < 0;
                 const isMatch = baseOffer !== undefined && delta === 0;
+                const vehicleSummary = formatCourierVehicleSummary({
+                  vehicleClass: bid.vehicleClass,
+                  bikeType: bid.bikeType,
+                  plateNumber: bid.plateNumber,
+                  fleetTag: bid.fleetTag,
+                });
 
                 return (
                   <View
@@ -797,6 +863,17 @@ export default function BiddingScreen() {
                               min away
                             </Text>
                           </View>
+                          {vehicleSummary ? (
+                            <Text
+                              numberOfLines={1}
+                              className="font-sans text-[11px] text-slate-secondary mt-0.5"
+                            >
+                              {vehicleSummary}
+                              {bid.vehicleMakeModel && bid.bikeType !== "BICYCLE"
+                                ? ` · ${bid.vehicleMakeModel}`
+                                : ""}
+                            </Text>
+                          ) : null}
                         </View>
                       </View>
 

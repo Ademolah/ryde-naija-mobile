@@ -1,4 +1,4 @@
-import type { UserProfile, VehicleClass } from "@/store/auth.store";
+import type { BikeType, UserProfile, VehicleClass } from "@/store/auth.store";
 
 export type AppRoute =
   | "/(auth)/onboarding"
@@ -29,13 +29,44 @@ export function getPostAuthRoute(user: UserProfile | null): AppRoute {
   return "/(sender)/home";
 }
 
-export function formatVehicleLabel(vehicleClass: VehicleClass): string {
+export function formatVehicleLabel(
+  vehicleClass: VehicleClass,
+  bikeType?: BikeType | null
+): string {
   switch (vehicleClass) {
     case "MINI_VAN":
       return "Van";
     case "TRUCK":
       return "Truck";
     default:
-      return "Bike";
+      return bikeType === "BICYCLE" ? "Bicycle" : "Bike";
   }
+}
+
+export function formatVehicleIdentifier(params: {
+  vehicleClass?: VehicleClass | null;
+  bikeType?: BikeType | null;
+  plateNumber?: string | null;
+  fleetTag?: string | null;
+}): string | null {
+  const isBicycle =
+    params.vehicleClass === "BIKE" && params.bikeType === "BICYCLE";
+
+  if (isBicycle) {
+    return params.fleetTag?.trim() || null;
+  }
+
+  return params.plateNumber?.trim() || params.fleetTag?.trim() || null;
+}
+
+export function formatCourierVehicleSummary(params: {
+  vehicleClass?: VehicleClass | null;
+  bikeType?: BikeType | null;
+  plateNumber?: string | null;
+  fleetTag?: string | null;
+}): string {
+  if (!params.vehicleClass) return "";
+  const label = formatVehicleLabel(params.vehicleClass, params.bikeType);
+  const identifier = formatVehicleIdentifier(params);
+  return identifier ? `${label} (${identifier})` : label;
 }
