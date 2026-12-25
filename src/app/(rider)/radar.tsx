@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
   Easing,
+  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -16,8 +17,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as Location from "expo-location";
 import {
+  ChevronDown,
   Clock,
-  LogOut,
   MapPin,
   Minus,
   Navigation,
@@ -33,6 +34,8 @@ import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { useAuthStore } from "@/store/auth.store";
 import { Button } from "@/components/ui/Button";
+import { AccountMenuSheet } from "@/components/settings/AccountMenuSheet";
+import { getInitials } from "@/components/settings/SettingsPrimitives";
 
 type CityCode = "LOS" | "ABV" | "PHC";
 
@@ -220,6 +223,9 @@ export default function RiderRadarScreen() {
   const [offerDrafts, setOfferDrafts] = useState<Record<string, string>>({});
   const [etaDrafts, setEtaDrafts] = useState<Record<string, number>>({});
   const [pendingBids, setPendingBids] = useState<Record<string, PendingBidState>>({});
+
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
 
   // Enforce NIN + vehicle onboarding before accessing dispatch radar
   useEffect(() => {
@@ -514,6 +520,26 @@ export default function RiderRadarScreen() {
     router.replace("/(auth)/onboarding");
   };
 
+  const riderInitials = getInitials(user?.full_name, "C");
+  const showAvatarImage =
+    Boolean(user?.profile_photo_url) &&
+    failedAvatarUrl !== user?.profile_photo_url;
+  const courierSubtitle = `${cityCode}${
+    vehicleClass
+      ? ` · ${formatVehicleLabel(vehicleClass)}${user?.plate_number ? ` (${user.plate_number})` : ""}`
+      : ""
+  }`;
+  const statusBadge: {
+    label: string;
+    tone: "emerald" | "amber" | "red";
+  } = isOnline
+    ? { label: "Online", tone: "emerald" }
+    : isApproved
+      ? { label: "Approved", tone: "emerald" }
+      : kycStatus === "REJECTED"
+        ? { label: "Action needed", tone: "red" }
+        : { label: "In review", tone: "amber" };
+
   return (
     <SafeAreaView className="flex-1 bg-surface">
       <StatusBar barStyle="dark-content" />
@@ -533,22 +559,41 @@ export default function RiderRadarScreen() {
       >
         {/* Top Row */}
         <View className="flex-row items-center justify-between mb-6">
-          <View>
-            <Text className="font-sans text-xs text-slate-secondary">
-              {user?.full_name ?? "Rider"} · {cityCode}
-              {vehicleClass
-                ? ` · ${formatVehicleLabel(vehicleClass)}${user?.plate_number ? ` (${user.plate_number})` : ""}`
-                : ""}
+          <View className="flex-1 pr-3 min-w-0">
+            <Text
+              numberOfLines={1}
+              className="font-sans text-xs text-slate-secondary"
+            >
+              {user?.full_name ?? "Rider"} · {courierSubtitle}
             </Text>
             <Text className="font-bold text-2xl tracking-tight text-obsidian">
               Available jobs
             </Text>
           </View>
           <Pressable
-            onPress={handleSignOut}
-            className="w-10 h-10 rounded-full border border-surface-border bg-surface-subtle items-center justify-center"
+            onPress={() => setAccountMenuOpen(true)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Open courier account menu"
+            style={styles.accountPill}
+            className="active:opacity-80"
           >
-            <LogOut size={17} color="#0B0F19" strokeWidth={1.9} />
+            {showAvatarImage && user?.profile_photo_url ? (
+              <Image
+                source={{ uri: user.profile_photo_url }}
+                style={styles.accountPillAvatarImage}
+                onError={() =>
+                  setFailedAvatarUrl(user.profile_photo_url ?? null)
+                }
+              />
+            ) : (
+              <View style={styles.accountPillAvatar}>
+                <Text className="font-bold text-[12px] text-white tracking-tight">
+                  {riderInitials}
+                </Text>
+              </View>
+            )}
+            <ChevronDown size={14} color="#475569" strokeWidth={2.2} />
           </Pressable>
         </View>
 
@@ -976,11 +1021,52 @@ export default function RiderRadarScreen() {
           </View>
         )}
       </ScrollView>
+
+      <AccountMenuSheet
+        visible={accountMenuOpen}
+        onClose={() => setAccountMenuOpen(false)}
+        onOpenSettings={() => router.push("/(rider)/settings")}
+        onOpenVerifyIdentity={() => router.push("/(auth)/verify-nin")}
+        onSignOut={() => void handleSignOut()}
+        subtitleExtra={courierSubtitle}
+        statusBadge={statusBadge}
+      />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  accountPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    height: 40,
+    paddingLeft: 4,
+    paddingRight: 10,
+    borderRadius: 999,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    shadowColor: "#0B0F19",
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
+  accountPillAvatar: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#0B0F19",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  accountPillAvatarImage: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#E2E8F0",
+  },
   cardShadow: {
     elevation: 2,
     shadowColor: "#0B0F19",

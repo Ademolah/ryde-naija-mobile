@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { api } from "../lib/api";
 import { supabase } from "../lib/supabase";
 import { disconnectSocket } from "../lib/socket";
+import type { UserPreferences } from "../lib/settings-api";
 
 export type UserRole = "SENDER" | "MERCHANT" | "RIDER" | "FLEET_OWNER" | "ADMIN";
 export type VehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
@@ -15,6 +16,10 @@ export interface UserProfile {
   full_name: string;
   role: UserRole;
   kyc_tier: 1 | 2;
+  bvn_verified?: boolean;
+  cac_number?: string | null;
+  profile_photo_url?: string | null;
+  created_at?: string;
   rider_profile_id?: string;
   rider_kyc_status?: string;
   vehicle_id?: string;
@@ -34,15 +39,19 @@ export interface WalletSummary {
 interface AuthState {
   user: UserProfile | null;
   wallet: WalletSummary | null;
+  preferences: UserPreferences | null;
   isHydrated: boolean;
   isLoading: boolean;
   fetchMe: () => Promise<UserProfile | null>;
+  patchUser: (patch: Partial<UserProfile>) => void;
+  setPreferences: (prefs: UserPreferences | null) => void;
   signOut: () => Promise<void>;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   wallet: null,
+  preferences: null,
   isHydrated: false,
   isLoading: false,
 
@@ -51,7 +60,13 @@ export const useAuthStore = create<AuthState>((set) => ({
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       if (!sessionData.session) {
-        set({ user: null, wallet: null, isHydrated: true, isLoading: false });
+        set({
+          user: null,
+          wallet: null,
+          preferences: null,
+          isHydrated: true,
+          isLoading: false,
+        });
         return null;
       }
 
@@ -60,14 +75,27 @@ export const useAuthStore = create<AuthState>((set) => ({
       set({ user, wallet, isHydrated: true, isLoading: false });
       return user;
     } catch {
-      set({ user: null, wallet: null, isHydrated: true, isLoading: false });
+      set({
+        user: null,
+        wallet: null,
+        preferences: null,
+        isHydrated: true,
+        isLoading: false,
+      });
       return null;
     }
   },
 
+  patchUser: (patch) =>
+    set((state) => ({
+      user: state.user ? { ...state.user, ...patch } : state.user,
+    })),
+
+  setPreferences: (preferences) => set({ preferences }),
+
   signOut: async () => {
     disconnectSocket();
     await supabase.auth.signOut();
-    set({ user: null, wallet: null });
+    set({ user: null, wallet: null, preferences: null });
   },
 }));

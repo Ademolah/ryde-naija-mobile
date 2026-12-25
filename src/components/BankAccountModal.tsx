@@ -57,6 +57,8 @@ interface BankAccountModalProps {
   existingAccount: SavedBankAccount | null;
   onClose: () => void;
   onSaved: (account: SavedBankAccount) => void;
+  isRider?: boolean;
+  isKycVerified?: boolean;
 }
 
 function extractApiError(err: unknown, fallback: string): string {
@@ -78,6 +80,8 @@ export function BankAccountModal({
   existingAccount,
   onClose,
   onSaved,
+  isRider = true,
+  isKycVerified = true,
 }: BankAccountModalProps) {
   const [mode, setMode] = useState<"form" | "picker">("form");
   const [banks, setBanks] = useState<NigerianBank[]>([]);
@@ -221,7 +225,7 @@ export function BankAccountModal({
       });
       const saved = res.data?.data as SavedBankAccount;
 
-      if (saved.nameMatch === "MISMATCH_REVIEW") {
+      if (saved.nameMatch === "MISMATCH_REVIEW" && isRider) {
         toast.warning(
           "Account saved for review",
           "Account name differs from your NIN name. Instant payouts remain paused until reviewed."
@@ -251,6 +255,26 @@ export function BankAccountModal({
     Boolean(resolved) &&
     !resolving &&
     !saving;
+
+  const infoCopy = isRider
+    ? "For payout security, your bank account name is automatically checked against your verified NIN legal name."
+    : isKycVerified
+      ? "Used for Pay-on-Delivery item settlements and wallet withdrawals. We check the account name against your profile."
+      : "Add a Nigerian bank account to receive Pay-on-Delivery sales proceeds and withdraw wallet refunds.";
+
+  const matchBadgeCopy = isKycVerified
+    ? isRider
+      ? "Matches your verified NIN"
+      : "Matches your profile name"
+    : "Matches your account name";
+
+  const mismatchTitle = isRider
+    ? "Name mismatch — review required"
+    : "Account name differs from profile";
+
+  const mismatchDesc = isRider
+    ? "This account name does not match your NIN record. You can save it, but instant withdrawals stay paused until corrected or reviewed."
+    : "Business or store accounts can still be saved for PoD settlements. Double-check that this account belongs to you before saving.";
 
   return (
     <Modal
@@ -389,10 +413,7 @@ export function BankAccountModal({
             <View style={styles.formBody}>
               <View style={styles.infoBanner}>
                 <ShieldCheck size={17} color="#059669" strokeWidth={2.2} />
-                <Text style={styles.infoBannerText}>
-                  For payout security, your bank account name is automatically
-                  checked against your verified NIN legal name.
-                </Text>
+                <Text style={styles.infoBannerText}>{infoCopy}</Text>
               </View>
 
               {/* Bank Selector */}
@@ -436,7 +457,9 @@ export function BankAccountModal({
                 maxLength={10}
                 style={styles.nubanInput}
               />
-              <Text style={styles.counterText}>{accountNumber.length}/10 digits</Text>
+              <Text style={styles.counterText}>
+                {accountNumber.length}/10 digits
+              </Text>
 
               {/* Live Name Verification State */}
               {resolving ? (
@@ -495,8 +518,8 @@ export function BankAccountModal({
                       ]}
                     >
                       {resolved.nameMatch === "MATCHED"
-                        ? "Matches your verified NIN"
-                        : "Name mismatch — review required"}
+                        ? matchBadgeCopy
+                        : mismatchTitle}
                     </Text>
                   </View>
 
@@ -511,7 +534,7 @@ export function BankAccountModal({
                   >
                     {resolved.nameMatch === "MATCHED"
                       ? "Instant withdrawals will be enabled immediately once saved."
-                      : "This account name does not match your NIN record. You can save it, but instant withdrawals stay paused until corrected or reviewed."}
+                      : mismatchDesc}
                   </Text>
                 </View>
               ) : null}

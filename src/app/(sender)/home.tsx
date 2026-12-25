@@ -3,8 +3,8 @@ import {
   ActivityIndicator,
   Animated,
   Easing,
+  Image,
   Linking,
-  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,10 +12,7 @@ import {
   Text,
   View,
 } from "react-native";
-import {
-  SafeAreaView,
-  useSafeAreaInsets,
-} from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import {
   ArrowRight,
@@ -24,19 +21,17 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  LogOut,
   Package,
   Phone,
   RefreshCw,
-  Settings,
   Truck,
-  X,
 } from "lucide-react-native";
 import { useAuthStore } from "@/store/auth.store";
 import { supabase } from "@/lib/supabase";
 import { getSocket } from "@/lib/socket";
 import { toast } from "@/lib/feedback";
 import { Button } from "@/components/ui/Button";
+import { AccountMenuSheet } from "@/components/settings/AccountMenuSheet";
 
 const VEHICLES = [
   { key: "BIKE", label: "Bike", desc: "Documents & small parcels", icon: Bike },
@@ -352,12 +347,7 @@ function VehicleBadge({
   const iconSize = size === "sm" ? 16 : 18;
 
   return (
-    <View
-      style={[
-        styles.vehicleBadgeWrap,
-        { width: dim, height: dim },
-      ]}
-    >
+    <View style={[styles.vehicleBadgeWrap, { width: dim, height: dim }]}>
       {pulse ? (
         <Animated.View
           style={[
@@ -731,9 +721,8 @@ function LedgerRow({
 
 export default function SenderHomeScreen() {
   const router = useRouter();
-  const insets = useSafeAreaInsets();
   const user = useAuthStore((s) => s.user);
-  const signOut = useAuthStore((s) => s.signOut);
+  const preferences = useAuthStore((s) => s.preferences);
 
   const [activeDeliveries, setActiveDeliveries] = useState<DeliveryListItem[]>(
     []
@@ -749,8 +738,7 @@ export default function SenderHomeScreen() {
   const [fetchError, setFetchError] = useState<string | null>(null);
 
   const [accountSheetOpen, setAccountSheetOpen] = useState(false);
-  const [confirmingSignOut, setConfirmingSignOut] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
+  const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
 
   // Refs avoid stale closures inside socket listeners and drop out-of-order responses
   const pageRef = useRef(1);
@@ -1013,46 +1001,24 @@ export default function SenderHomeScreen() {
     [router]
   );
 
-  const handleCloseAccountSheet = useCallback(() => {
-    if (signingOut) return;
-    setAccountSheetOpen(false);
-    setConfirmingSignOut(false);
-  }, [signingOut]);
+  const preferredVehicle = preferences?.defaultVehicleClass ?? null;
 
-  const handleOpenSettings = useCallback(() => {
-    setAccountSheetOpen(false);
-    setConfirmingSignOut(false);
-    toast.info(
-      "Settings coming next",
-      "Profile, saved addresses, and notification controls are up next."
-    );
-  }, []);
-
-  const handleConfirmSignOut = useCallback(async () => {
-    if (signingOut) return;
-    setSigningOut(true);
-    try {
-      await signOut();
-      setAccountSheetOpen(false);
-      setConfirmingSignOut(false);
-      router.replace("/(auth)/onboarding");
-    } catch {
-      toast.error("Sign out failed", "Please try again in a moment.");
-    } finally {
-      setSigningOut(false);
+  const handleStartDelivery = useCallback(() => {
+    if (preferredVehicle) {
+      router.push({
+        pathname: "/(sender)/create-delivery",
+        params: { vehicleClass: preferredVehicle },
+      });
+      return;
     }
-  }, [signingOut, signOut, router]);
+    router.push("/(sender)/create-delivery");
+  }, [preferredVehicle, router]);
 
-  const fullName = user?.full_name?.trim() || "Senddly Sender";
   const firstName = user?.full_name?.trim().split(/\s+/)[0] || "there";
   const senderInitials = getInitials(user?.full_name, "S");
-  const userMeta = user as
-    | (typeof user & { email?: string | null; phone?: string | null })
-    | null;
-  const senderContact =
-    (typeof userMeta?.email === "string" && userMeta.email.trim()) ||
-    (typeof userMeta?.phone === "string" && userMeta.phone.trim()) ||
-    null;
+  const showAvatarImage =
+    Boolean(user?.profile_photo_url) &&
+    failedAvatarUrl !== user?.profile_photo_url;
 
   return (
     <SafeAreaView className="flex-1 bg-surface">
@@ -1081,21 +1047,28 @@ export default function SenderHomeScreen() {
           </View>
 
           <Pressable
-            onPress={() => {
-              setConfirmingSignOut(false);
-              setAccountSheetOpen(true);
-            }}
+            onPress={() => setAccountSheetOpen(true)}
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel="Open account menu"
             style={styles.accountPill}
             className="active:opacity-80"
           >
-            <View style={styles.accountPillAvatar}>
-              <Text className="font-bold text-[12px] text-white tracking-tight">
-                {senderInitials}
-              </Text>
-            </View>
+            {showAvatarImage && user?.profile_photo_url ? (
+              <Image
+                source={{ uri: user.profile_photo_url }}
+                style={styles.accountPillAvatarImage}
+                onError={() =>
+                  setFailedAvatarUrl(user.profile_photo_url ?? null)
+                }
+              />
+            ) : (
+              <View style={styles.accountPillAvatar}>
+                <Text className="font-bold text-[12px] text-white tracking-tight">
+                  {senderInitials}
+                </Text>
+              </View>
+            )}
             <ChevronDown size={14} color="#475569" strokeWidth={2.2} />
           </Pressable>
         </View>
@@ -1116,7 +1089,7 @@ export default function SenderHomeScreen() {
 
           {/* Primary Action */}
           <Pressable
-            onPress={() => router.push("/(sender)/create-delivery")}
+            onPress={handleStartDelivery}
             className="flex-row items-center justify-between h-14 px-5 rounded-2xl bg-obsidian mb-7 active:opacity-90"
           >
             <Text className="font-bold text-[15px] text-surface tracking-tight">
@@ -1132,6 +1105,7 @@ export default function SenderHomeScreen() {
           <View className="flex-row gap-2.5 mb-8">
             {VEHICLES.map((item) => {
               const Icon = item.icon;
+              const isDefault = preferredVehicle === item.key;
               return (
                 <Pressable
                   key={item.key}
@@ -1141,9 +1115,16 @@ export default function SenderHomeScreen() {
                       params: { vehicleClass: item.key },
                     })
                   }
+                  accessibilityHint={
+                    isDefault ? "Default vehicle class" : undefined
+                  }
+                  style={isDefault ? styles.vehicleCardDefault : undefined}
                   className="flex-1 px-3.5 py-3.5 rounded-2xl bg-surface border border-surface-border active:bg-surface-subtle"
                 >
-                  <Icon size={18} color="#0B0F19" strokeWidth={1.7} />
+                  <View className="flex-row items-center justify-between">
+                    <Icon size={18} color="#0B0F19" strokeWidth={1.7} />
+                    {isDefault ? <View style={styles.defaultDot} /> : null}
+                  </View>
                   <Text className="font-semibold text-[13px] text-obsidian mt-3">
                     {item.label}
                   </Text>
@@ -1375,7 +1356,7 @@ export default function SenderHomeScreen() {
                   <Button
                     label="Book a delivery"
                     variant="secondary"
-                    onPress={() => router.push("/(sender)/create-delivery")}
+                    onPress={handleStartDelivery}
                     className="h-10 px-5 rounded-xl"
                   />
                 ) : (
@@ -1394,186 +1375,12 @@ export default function SenderHomeScreen() {
         </Animated.View>
       </ScrollView>
 
-      {/* Account & Sign-Out Bottom Sheet */}
-      <Modal
+      <AccountMenuSheet
         visible={accountSheetOpen}
-        transparent
-        animationType="fade"
-        statusBarTranslucent
-        onRequestClose={handleCloseAccountSheet}
-      >
-        <View style={styles.modalBackdrop}>
-          <Pressable
-            style={StyleSheet.absoluteFill}
-            onPress={handleCloseAccountSheet}
-            accessibilityLabel="Close account menu"
-          />
-
-          <View
-            style={[
-              styles.accountSheet,
-              { paddingBottom: Math.max(insets.bottom, 16) + 12 },
-            ]}
-          >
-            <View style={styles.sheetHandle} />
-
-            {/* Sheet Header */}
-            <View className="flex-row items-center justify-between mb-4">
-              <Text className="font-bold text-[18px] tracking-tight text-obsidian">
-                Account
-              </Text>
-              <Pressable
-                disabled={signingOut}
-                onPress={handleCloseAccountSheet}
-                hitSlop={8}
-                accessibilityLabel="Close"
-                style={styles.sheetCloseBtn}
-                className="active:opacity-70"
-              >
-                <X size={16} color="#0B0F19" strokeWidth={2.2} />
-              </Pressable>
-            </View>
-
-            {/* Profile Summary Card */}
-            <View style={styles.profileCard}>
-              <View style={styles.profileAvatarLg}>
-                <Text className="font-bold text-[16px] text-white tracking-tight">
-                  {senderInitials}
-                </Text>
-              </View>
-              <View className="flex-1 min-w-0">
-                <View className="flex-row items-center gap-2">
-                  <Text
-                    numberOfLines={1}
-                    className="font-bold text-[15px] text-obsidian flex-shrink"
-                  >
-                    {fullName}
-                  </Text>
-                  <View style={styles.roleBadge}>
-                    <Text className="font-semibold text-[10px] text-emerald-dark">
-                      Sender
-                    </Text>
-                  </View>
-                </View>
-                {senderContact ? (
-                  <Text
-                    numberOfLines={1}
-                    className="font-sans text-[12px] text-slate-secondary mt-0.5"
-                  >
-                    {senderContact}
-                  </Text>
-                ) : (
-                  <Text className="font-sans text-[12px] text-slate-secondary mt-0.5">
-                    Senddly Lagos account
-                  </Text>
-                )}
-              </View>
-            </View>
-
-            {/* Menu Actions */}
-            <View style={styles.menuGroup}>
-              <Pressable
-                disabled={signingOut}
-                onPress={handleOpenSettings}
-                style={styles.menuRow}
-                className="active:bg-surface-subtle"
-              >
-                <View style={styles.menuIconNeutral}>
-                  <Settings size={17} color="#0B0F19" strokeWidth={1.9} />
-                </View>
-                <View className="flex-1 min-w-0">
-                  <Text className="font-semibold text-[14px] text-obsidian">
-                    Account settings
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    className="font-sans text-[12px] text-slate-secondary mt-0.5"
-                  >
-                    Profile, saved addresses & preferences
-                  </Text>
-                </View>
-                <ChevronRight size={16} color="#94A3B8" strokeWidth={2} />
-              </Pressable>
-
-              <View style={styles.menuDivider} />
-
-              {confirmingSignOut ? (
-                <View style={styles.signOutConfirmBox}>
-                  <View className="flex-row items-center gap-2.5 mb-3">
-                    <View style={styles.menuIconDanger}>
-                      <LogOut size={16} color="#DC2626" strokeWidth={2} />
-                    </View>
-                    <View className="flex-1">
-                      <Text className="font-bold text-[14px] text-obsidian">
-                        Sign out of Senddly?
-                      </Text>
-                      <Text className="font-sans text-[12px] text-slate-secondary mt-0.5">
-                        You can sign back in anytime. Active deliveries keep running.
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View className="flex-row gap-2.5">
-                    <Pressable
-                      disabled={signingOut}
-                      onPress={() => setConfirmingSignOut(false)}
-                      style={styles.confirmCancelBtn}
-                      className="active:opacity-75"
-                    >
-                      <Text className="font-semibold text-[13px] text-obsidian">
-                        Cancel
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      disabled={signingOut}
-                      onPress={() => void handleConfirmSignOut()}
-                      style={[
-                        styles.confirmLogoutBtn,
-                        signingOut && { opacity: 0.7 },
-                      ]}
-                      className="active:opacity-85"
-                    >
-                      {signingOut ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <>
-                          <LogOut size={14} color="#FFFFFF" strokeWidth={2.2} />
-                          <Text className="font-bold text-[13px] text-white">
-                            Sign out
-                          </Text>
-                        </>
-                      )}
-                    </Pressable>
-                  </View>
-                </View>
-              ) : (
-                <Pressable
-                  onPress={() => setConfirmingSignOut(true)}
-                  style={styles.menuRow}
-                  className="active:bg-red-50"
-                >
-                  <View style={styles.menuIconDanger}>
-                    <LogOut size={17} color="#DC2626" strokeWidth={2} />
-                  </View>
-                  <View className="flex-1 min-w-0">
-                    <Text className="font-semibold text-[14px] text-red-600">
-                      Sign out
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      className="font-sans text-[12px] text-slate-secondary mt-0.5"
-                    >
-                      End this session on your device
-                    </Text>
-                  </View>
-                  <ChevronRight size={16} color="#FCA5A5" strokeWidth={2} />
-                </Pressable>
-              )}
-            </View>
-          </View>
-        </View>
-      </Modal>
+        onClose={() => setAccountSheetOpen(false)}
+        onOpenSettings={() => router.push("/(sender)/settings")}
+        onOpenVerifyIdentity={() => router.push("/(auth)/verify-nin")}
+      />
     </SafeAreaView>
   );
 }
@@ -1606,6 +1413,21 @@ const styles = StyleSheet.create({
     backgroundColor: "#0B0F19",
     alignItems: "center",
     justifyContent: "center",
+  },
+  accountPillAvatarImage: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: "#E2E8F0",
+  },
+  vehicleCardDefault: {
+    borderColor: "#A7F3D0",
+  },
+  defaultDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "#059669",
   },
   vehicleBadgeWrap: {
     alignItems: "center",
@@ -1708,127 +1530,5 @@ const styles = StyleSheet.create({
   },
   pageBtnDisabled: {
     opacity: 0.35,
-  },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: "rgba(11, 15, 25, 0.48)",
-    justifyContent: "flex-end",
-  },
-  accountSheet: {
-    backgroundColor: "#FFFFFF",
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    paddingHorizontal: 20,
-    paddingTop: 10,
-    shadowColor: "#0B0F19",
-    shadowOpacity: 0.18,
-    shadowRadius: 20,
-    shadowOffset: { width: 0, height: -6 },
-    elevation: 20,
-  },
-  sheetHandle: {
-    alignSelf: "center",
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: "#CBD5E1",
-    marginBottom: 14,
-  },
-  sheetCloseBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: "#F1F5F9",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  profileCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    padding: 14,
-    borderRadius: 18,
-    backgroundColor: "#F8FAFC",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    marginBottom: 14,
-  },
-  profileAvatarLg: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: "#0B0F19",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  roleBadge: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    backgroundColor: "#ECFDF5",
-    borderWidth: 1,
-    borderColor: "#A7F3D0",
-  },
-  menuGroup: {
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    backgroundColor: "#FFFFFF",
-    overflow: "hidden",
-  },
-  menuRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-  },
-  menuDivider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: "#E2E8F0",
-  },
-  menuIconNeutral: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: "#F1F5F9",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  menuIconDanger: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: "#FEF2F2",
-    borderWidth: 1,
-    borderColor: "#FECACA",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  signOutConfirmBox: {
-    padding: 14,
-    backgroundColor: "#FEF2F2",
-  },
-  confirmCancelBtn: {
-    flex: 1,
-    height: 42,
-    borderRadius: 11,
-    backgroundColor: "#FFFFFF",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  confirmLogoutBtn: {
-    flex: 1,
-    height: 42,
-    borderRadius: 11,
-    backgroundColor: "#DC2626",
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
   },
 });

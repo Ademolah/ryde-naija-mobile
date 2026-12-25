@@ -1,5 +1,5 @@
 import { Tabs } from "expo-router";
-import { Compass, Wallet } from "lucide-react-native";
+import { Compass, Settings, Wallet } from "lucide-react-native";
 
 export default function RiderLayout() {
   return (
@@ -39,6 +39,15 @@ export default function RiderLayout() {
           title: "Earnings",
           tabBarIcon: ({ color, size }) => (
             <Wallet size={size - 2} color={color} strokeWidth={2} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="settings"
+        options={{
+          title: "Settings",
+          tabBarIcon: ({ color, size }) => (
+            <Settings size={size - 2} color={color} strokeWidth={2} />
           ),
         }}
       />
