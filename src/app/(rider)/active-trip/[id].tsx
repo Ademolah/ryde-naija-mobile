@@ -47,6 +47,7 @@ import {
 } from "@/components/PaystackCheckoutModal";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
+import { ChatActionButton } from "@/components/chat/ChatActionButton";
 
 type TripStage = "pickup" | "in_transit" | "dropoff";
 type CityCode = "LOS" | "ABV" | "PHC";
@@ -1096,7 +1097,15 @@ export default function ActiveTripScreen() {
             </Text>
           </View>
 
-          <View style={{ width: 42 }} />
+          {deliveryId ? (
+            <ChatActionButton
+              deliveryId={deliveryId}
+              role="RIDER"
+              variant="dark"
+            />
+          ) : (
+            <View style={{ width: 42 }} />
+          )}
         </View>
 
         {etaPillText ? (
@@ -1227,7 +1236,7 @@ export default function ActiveTripScreen() {
         contentContainerStyle={{ paddingBottom: 32 }}
         keyboardShouldPersistTaps="handled"
       >
-        <View className="flex-row items-center justify-between mb-4">
+        <View className="flex-row items-center justify-between pt-1 pr-1 mb-4">
           <Pressable
             onPress={() =>
               stage === "dropoff" ? setStage("in_transit") : router.back()
@@ -1240,17 +1249,27 @@ export default function ActiveTripScreen() {
             </Text>
           </Pressable>
 
-          {stage === "pickup" && (delivery?.pickup || delivery?.pickupAddress) ? (
-            <Pressable
-              onPress={() => void handleOpenNavigation()}
-              className="flex-row items-center gap-1.5 px-3 py-1.5 rounded-full border border-surface-border bg-surface-subtle"
-            >
-              <Navigation size={13} color="#0B0F19" strokeWidth={2.2} />
-              <Text className="font-semibold text-xs text-obsidian">
-                Navigate to pickup
-              </Text>
-            </Pressable>
-          ) : null}
+          <View className="flex-row items-center gap-2">
+            {stage === "pickup" && (delivery?.pickup || delivery?.pickupAddress) ? (
+              <Pressable
+                onPress={() => void handleOpenNavigation()}
+                className="flex-row items-center gap-1.5 px-3 py-1.5 rounded-full border border-surface-border bg-surface-subtle"
+              >
+                <Navigation size={13} color="#0B0F19" strokeWidth={2.2} />
+                <Text className="font-semibold text-xs text-obsidian">
+                  Navigate to pickup
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {deliveryId ? (
+              <ChatActionButton
+                deliveryId={deliveryId}
+                role="RIDER"
+                variant="light"
+              />
+            ) : null}
+          </View>
         </View>
 
         <Text className="font-bold text-2xl tracking-tight text-obsidian">

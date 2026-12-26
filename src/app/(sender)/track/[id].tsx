@@ -24,6 +24,7 @@ import { supabase } from "@/lib/supabase";
 import type { BikeType, VehicleClass } from "@/store/auth.store";
 import { LiveMap, type Coordinate } from "@/components/LiveMap";
 import { SenderPaymentPinCard } from "@/components/SenderPaymentPinCard";
+import { ChatActionButton } from "@/components/chat/ChatActionButton";
 import { useDeliveryPaymentSocket } from "@/hooks/useDeliveryPaymentSocket";
 
 type PaymentMethod = "WALLET" | "CARD" | "BANK_TRANSFER" | "POD_ESCROW";
@@ -666,18 +667,31 @@ export default function LiveTrackingScreen() {
           ) : null}
         </View>
 
-        <Text className="font-bold text-xl tracking-tight text-obsidian">
-          {STATUS_LABELS[status] ?? "In progress"}
-        </Text>
+        <View className="flex-row items-start justify-between gap-3">
+          <View className="flex-1 min-w-0">
+            <Text className="font-bold text-xl tracking-tight text-obsidian">
+              {STATUS_LABELS[status] ?? "In progress"}
+            </Text>
 
-        {riderNameParam || vehicleSummary ? (
-          <Text
-            numberOfLines={1}
-            className="font-sans text-xs text-slate-secondary mt-1"
-          >
-            {[riderNameParam, vehicleSummary].filter(Boolean).join(" · ")}
-          </Text>
-        ) : null}
+            {riderNameParam || vehicleSummary ? (
+              <Text
+                numberOfLines={1}
+                className="font-sans text-xs text-slate-secondary mt-1"
+              >
+                {[riderNameParam, vehicleSummary].filter(Boolean).join(" · ")}
+              </Text>
+            ) : null}
+          </View>
+
+          {deliveryId ? (
+            <ChatActionButton
+              deliveryId={deliveryId}
+              role="SENDER"
+              variant="light"
+              label="Chat"
+            />
+          ) : null}
+        </View>
 
         {pickupPin && isHeadingToPickup ? (
           <View className="mt-4 pt-4 border-t border-surface-border flex-row items-center justify-between">

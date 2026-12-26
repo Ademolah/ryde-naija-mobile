@@ -23,9 +23,11 @@ const { height: SCREEN_HEIGHT } = Dimensions.get("window");
 // const HERO_IMAGE = require("../../assets/images/courier-hero.jpg");
 
 // Option B (Fallback): Direct Pexels CDN photo of a city delivery rider
-const HERO_IMAGE = {
-  uri: "https://images.pexels.com/photos/4393426/pexels-photo-4393426.jpeg?auto=compress&cs=tinysrgb&w=1200",
-};
+//const HERO_IMAGE = {
+  //uri: "https://images.pexels.com/photos/4393426/pexels-photo-4393426.jpeg?auto=compress&cs=tinysrgb&w=1200",
+//};
+
+const HERO_IMAGE = require("../../../assets/senddly2.jpeg");
 
 const ROLE_OPTIONS: Array<{
   key: SelectedRole;

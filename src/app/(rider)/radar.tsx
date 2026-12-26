@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type AccessibilityActionEvent,
   Animated,
   Easing,
   Image,
+  type LayoutChangeEvent,
+  PanResponder,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -10,7 +13,6 @@ import {
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -61,9 +63,11 @@ interface PendingBidState {
   expired: boolean;
 }
 
-const MOTORIZED_ETA_OPTIONS = [5, 10, 15, 20];
-const BICYCLE_ETA_OPTIONS = [10, 15, 20, 30];
 const FALLBACK_BID_TTL_MS = 15_000;
+const OFFER_STEP_NGN = 50;
+const SLIDER_THUMB_SIZE = 26;
+const SLIDER_THUMB_RADIUS = SLIDER_THUMB_SIZE / 2;
+const SLIDER_RAIL_HEIGHT = 6;
 
 function extractErrorMessage(err: unknown, fallback: string): string {
   const axiosData = (
@@ -86,25 +90,304 @@ function formatNaira(amount: number): string {
   return `₦${Math.round(amount).toLocaleString("en-NG")}`;
 }
 
-function buildIncreaseChips(
-  senderOffer: number,
-  ceiling: number
-): Array<{ label: string; value: number }> {
-  const chips: Array<{ label: string; value: number }> = [];
-  const steps = [100, 200, 500, 1000];
+function clampOffer(value: number, min: number, max: number): number {
+  const safeMin = Math.round(min);
+  const safeMax = Math.round(max);
+  if (safeMax <= safeMin) return safeMin;
+  return Math.max(safeMin, Math.min(safeMax, Math.round(value)));
+}
 
-  for (const step of steps) {
-    const candidate = senderOffer + step;
-    if (candidate < ceiling && chips.length < 3) {
-      chips.push({ label: `+₦${step.toLocaleString("en-NG")}`, value: candidate });
+function snapOffer(
+  raw: number,
+  min: number,
+  max: number,
+  step = OFFER_STEP_NGN
+): number {
+  const safeMin = Math.round(min);
+  const safeMax = Math.round(max);
+  if (safeMax <= safeMin) return safeMin;
+  if (raw <= safeMin) return safeMin;
+  if (raw >= safeMax) return safeMax;
+  const snapped = Math.round(raw / step) * step;
+  return Math.max(safeMin, Math.min(safeMax, snapped));
+}
+
+function stepOffer(
+  current: number,
+  direction: -1 | 1,
+  min: number,
+  max: number,
+  step = OFFER_STEP_NGN
+): number {
+  const safeMin = Math.round(min);
+  const safeMax = Math.round(max);
+  if (safeMax <= safeMin) return safeMin;
+  const candidate =
+    direction > 0
+      ? Math.floor(current / step) * step + step
+      : Math.ceil(current / step) * step - step;
+  return Math.max(safeMin, Math.min(safeMax, candidate));
+}
+
+function CounterOfferSlider({
+  min,
+  max,
+  value,
+  senderOffer,
+  step = OFFER_STEP_NGN,
+  disabled = false,
+  onChange,
+  onDragStateChange,
+}: {
+  min: number;
+  max: number;
+  value: number;
+  senderOffer: number;
+  step?: number;
+  disabled?: boolean;
+  onChange: (nextValue: number) => void;
+  onDragStateChange?: (dragging: boolean) => void;
+}) {
+  const safeMin = Math.round(min);
+  const safeMax = Math.round(max);
+  const span = Math.max(0, safeMax - safeMin);
+  const clampedValue = clampOffer(value, safeMin, safeMax);
+  const ratio = span > 0 ? (clampedValue - safeMin) / span : 0;
+
+  const [trackWidth, setTrackWidth] = useState(0);
+  const thumbScale = useRef(new Animated.Value(1)).current;
+  const trackWidthRef = useRef(0);
+  const dragStartRatioRef = useRef(ratio);
+  const lastEmittedRef = useRef(clampedValue);
+  const isDraggingRef = useRef(false);
+
+  const stateRef = useRef({
+    safeMin,
+    safeMax,
+    span,
+    step,
+    disabled,
+    onChange,
+    onDragStateChange,
+  });
+  stateRef.current = {
+    safeMin,
+    safeMax,
+    span,
+    step,
+    disabled,
+    onChange,
+    onDragStateChange,
+  };
+
+  useEffect(() => {
+    lastEmittedRef.current = clampedValue;
+  }, [clampedValue]);
+
+  useEffect(() => {
+    return () => {
+      if (isDraggingRef.current) {
+        isDraggingRef.current = false;
+        stateRef.current.onDragStateChange?.(false);
+      }
+    };
+  }, []);
+
+  const emitFromRatio = useCallback((nextRatio: number) => {
+    const {
+      safeMin: minVal,
+      safeMax: maxVal,
+      span: valSpan,
+      step: valStep,
+      onChange: handleChange,
+    } = stateRef.current;
+    if (valSpan <= 0) return;
+    const bounded = Math.max(0, Math.min(1, nextRatio));
+    const snapped = snapOffer(minVal + bounded * valSpan, minVal, maxVal, valStep);
+    if (snapped !== lastEmittedRef.current) {
+      lastEmittedRef.current = snapped;
+      handleChange(snapped);
     }
-  }
+  }, []);
 
-  if (ceiling > senderOffer) {
-    chips.push({ label: "Max", value: ceiling });
-  }
+  const setDragging = useCallback(
+    (active: boolean) => {
+      if (isDraggingRef.current !== active) {
+        isDraggingRef.current = active;
+        stateRef.current.onDragStateChange?.(active);
+      }
+      Animated.spring(thumbScale, {
+        toValue: active ? 1.14 : 1,
+        useNativeDriver: true,
+        speed: 32,
+        bounciness: 4,
+      }).start();
+    },
+    [thumbScale]
+  );
 
-  return chips;
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () =>
+        !stateRef.current.disabled && stateRef.current.span > 0,
+      onStartShouldSetPanResponderCapture: () =>
+        !stateRef.current.disabled && stateRef.current.span > 0,
+      onMoveShouldSetPanResponder: () =>
+        !stateRef.current.disabled && stateRef.current.span > 0,
+      onMoveShouldSetPanResponderCapture: (_, gs) =>
+        !stateRef.current.disabled &&
+        stateRef.current.span > 0 &&
+        Math.abs(gs.dx) >= Math.abs(gs.dy) * 0.6,
+      onPanResponderTerminationRequest: () => false,
+      onShouldBlockNativeResponder: () => true,
+      onPanResponderGrant: (evt) => {
+        const usable = Math.max(0, trackWidthRef.current - SLIDER_THUMB_SIZE);
+        if (usable <= 0) return;
+        const startRatio = Math.max(
+          0,
+          Math.min(1, (evt.nativeEvent.locationX - SLIDER_THUMB_RADIUS) / usable)
+        );
+        dragStartRatioRef.current = startRatio;
+        setDragging(true);
+        emitFromRatio(startRatio);
+      },
+      onPanResponderMove: (_, gs) => {
+        const usable = Math.max(0, trackWidthRef.current - SLIDER_THUMB_SIZE);
+        if (usable <= 0) return;
+        emitFromRatio(dragStartRatioRef.current + gs.dx / usable);
+      },
+      onPanResponderRelease: () => {
+        setDragging(false);
+      },
+      onPanResponderTerminate: () => {
+        setDragging(false);
+      },
+    })
+  ).current;
+
+  const handleTrackLayout = (event: LayoutChangeEvent) => {
+    const width = event.nativeEvent.layout.width;
+    trackWidthRef.current = width;
+    if (width !== trackWidth) {
+      setTrackWidth(width);
+    }
+  };
+
+  const handleStep = (direction: -1 | 1) => {
+    if (disabled || span <= 0) return;
+    const next = stepOffer(clampedValue, direction, safeMin, safeMax, step);
+    if (next !== clampedValue) {
+      lastEmittedRef.current = next;
+      onChange(next);
+    }
+  };
+
+  const handleAccessibilityAction = (event: AccessibilityActionEvent) => {
+    if (event.nativeEvent.actionName === "increment") {
+      handleStep(1);
+    } else if (event.nativeEvent.actionName === "decrement") {
+      handleStep(-1);
+    }
+  };
+
+  const usableWidth = Math.max(0, trackWidth - SLIDER_THUMB_SIZE);
+  const fillWidth = usableWidth * ratio;
+  const thumbLeft = usableWidth * ratio;
+  const showAnchorTick =
+    span > 0 && senderOffer > safeMin && senderOffer < safeMax;
+  const anchorRatio = showAnchorTick ? (senderOffer - safeMin) / span : 0;
+  const anchorLeft = SLIDER_THUMB_RADIUS + usableWidth * anchorRatio - 1;
+  const atMin = disabled || clampedValue <= safeMin;
+  const atMax = disabled || clampedValue >= safeMax;
+
+  return (
+    <View>
+      <View style={styles.sliderRow}>
+        <Pressable
+          onPress={() => handleStep(-1)}
+          disabled={atMin}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={`Decrease offer by ${formatNaira(step)}`}
+          style={({ pressed }) => [
+            styles.stepBtn,
+            atMin && styles.stepBtnDisabled,
+            pressed && !atMin && styles.stepBtnPressed,
+          ]}
+        >
+          <Minus size={17} color={atMin ? "#94A3B8" : "#0B0F19"} strokeWidth={2.3} />
+        </Pressable>
+
+        <View
+          style={styles.trackTouchArea}
+          onLayout={handleTrackLayout}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="Counter offer amount"
+          accessibilityValue={{
+            min: safeMin,
+            max: safeMax,
+            now: clampedValue,
+            text: formatNaira(clampedValue),
+          }}
+          accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+          onAccessibilityAction={handleAccessibilityAction}
+          {...panResponder.panHandlers}
+        >
+          <View pointerEvents="none" style={styles.railBase} />
+          {trackWidth > 0 ? (
+            <>
+              <View
+                pointerEvents="none"
+                style={[styles.railFill, { width: fillWidth }]}
+              />
+              {showAnchorTick ? (
+                <View
+                  pointerEvents="none"
+                  style={[styles.anchorTick, { left: anchorLeft }]}
+                />
+              ) : null}
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.sliderThumb,
+                  {
+                    left: thumbLeft,
+                    transform: [{ scale: thumbScale }],
+                  },
+                ]}
+              />
+            </>
+          ) : null}
+        </View>
+
+        <Pressable
+          onPress={() => handleStep(1)}
+          disabled={atMax}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={`Increase offer by ${formatNaira(step)}`}
+          style={({ pressed }) => [
+            styles.stepBtn,
+            atMax && styles.stepBtnDisabled,
+            pressed && !atMax && styles.stepBtnPressed,
+          ]}
+        >
+          <Plus size={17} color={atMax ? "#94A3B8" : "#0B0F19"} strokeWidth={2.3} />
+        </Pressable>
+      </View>
+
+      <View style={styles.sliderBoundsRow}>
+        <Text style={styles.sliderBoundText}>{formatNaira(safeMin)}</Text>
+        {showAnchorTick ? (
+          <Text style={styles.sliderAnchorLabel}>
+            Offer {formatNaira(senderOffer)}
+          </Text>
+        ) : null}
+        <Text style={styles.sliderBoundText}>{formatNaira(safeMax)}</Text>
+      </View>
+    </View>
+  );
 }
 
 function CountdownProgressBar({
@@ -219,7 +502,6 @@ export default function RiderRadarScreen() {
   const plateNumber = user?.plate_number ?? null;
   const isBicycle = vehicleClass === "BIKE" && bikeType === "BICYCLE";
   const bicycleRangeKm = fuelType === "EV" ? 8 : 5;
-  const etaOptions = isBicycle ? BICYCLE_ETA_OPTIONS : MOTORIZED_ETA_OPTIONS;
   const defaultEta = isBicycle ? 15 : 10;
 
   const kycStatus = String(user?.rider_kyc_status ?? "PENDING").toUpperCase();
@@ -227,11 +509,11 @@ export default function RiderRadarScreen() {
 
   const [isOnline, setIsOnline] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isSliding, setIsSliding] = useState(false);
   const [requests, setRequests] = useState<DeliveryRequest[]>([]);
   const [biddingId, setBiddingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [offerDrafts, setOfferDrafts] = useState<Record<string, string>>({});
-  const [etaDrafts, setEtaDrafts] = useState<Record<string, number>>({});
+  const [offerDrafts, setOfferDrafts] = useState<Record<string, number>>({});
   const [pendingBids, setPendingBids] = useState<Record<string, PendingBidState>>({});
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -278,6 +560,7 @@ export default function RiderRadarScreen() {
 
     const onAssigned = (payload: { deliveryId: string }) => {
       if (!mounted) return;
+      setIsSliding(false);
       setPendingBids((prev) => {
         const next = { ...prev };
         delete next[payload.deliveryId];
@@ -286,6 +569,7 @@ export default function RiderRadarScreen() {
       setRequests((prev) =>
         prev.filter((r) => r.deliveryId !== payload.deliveryId)
       );
+      setExpandedId((prev) => (prev === payload.deliveryId ? null : prev));
       toast.success("Offer accepted", "Head to the pickup address to begin.");
       router.push({
         pathname: "/(rider)/active-trip/[id]",
@@ -299,6 +583,7 @@ export default function RiderRadarScreen() {
       reason?: string | null;
     }) => {
       if (!mounted) return;
+      setIsSliding(false);
       setRequests((prev) =>
         prev.filter((r) => r.deliveryId !== payload.deliveryId)
       );
@@ -405,6 +690,7 @@ export default function RiderRadarScreen() {
   }, []);
 
   const handleDismissRequest = (deliveryId: string) => {
+    setIsSliding(false);
     setRequests((prev) => prev.filter((r) => r.deliveryId !== deliveryId));
     setPendingBids((prev) => {
       const next = { ...prev };
@@ -428,16 +714,17 @@ export default function RiderRadarScreen() {
   const handleSubmitBid = async (
     req: DeliveryRequest,
     offeredFee: number,
-    etaMinutes: number
+    etaMinutes = defaultEta
   ) => {
-    if (
-      !Number.isFinite(offeredFee) ||
-      offeredFee < req.fairbandFloor ||
-      offeredFee > req.fairbandCeiling
-    ) {
+    const roundedOffer = clampOffer(
+      offeredFee,
+      req.fairbandFloor,
+      req.fairbandCeiling
+    );
+    if (!Number.isFinite(offeredFee)) {
       toast.warning(
         "Outside FairBand limit",
-        `Enter an amount between ${formatNaira(req.fairbandFloor)} and ${formatNaira(req.fairbandCeiling)}.`
+        `Choose an amount between ${formatNaira(req.fairbandFloor)} and ${formatNaira(req.fairbandCeiling)}.`
       );
       return;
     }
@@ -445,7 +732,7 @@ export default function RiderRadarScreen() {
     setBiddingId(req.deliveryId);
     try {
       const res = await api.post(`/dispatch/deliveries/${req.deliveryId}/bids`, {
-        offeredFee: Math.round(offeredFee),
+        offeredFee: roundedOffer,
         etaMinutes,
       });
 
@@ -459,11 +746,12 @@ export default function RiderRadarScreen() {
           ? parsedExpiry
           : now + FALLBACK_BID_TTL_MS;
 
+      setIsSliding(false);
       setExpandedId(null);
       setPendingBids((prev) => ({
         ...prev,
         [req.deliveryId]: {
-          offeredFee: Math.round(offeredFee),
+          offeredFee: roundedOffer,
           etaMinutes,
           expiresAtMs,
           totalMs: Math.max(1000, expiresAtMs - now),
@@ -472,7 +760,7 @@ export default function RiderRadarScreen() {
       }));
       toast.success(
         "Offer sent",
-        `${formatNaira(offeredFee)} sent · waiting for sender.`
+        `${formatNaira(roundedOffer)} sent · waiting for sender.`
       );
     } catch (err: unknown) {
       toast.error(
@@ -486,34 +774,19 @@ export default function RiderRadarScreen() {
 
   const handleToggleCounter = (req: DeliveryRequest) => {
     if (expandedId === req.deliveryId) {
+      setIsSliding(false);
       setExpandedId(null);
       return;
     }
     setOfferDrafts((prev) => ({
       ...prev,
-      [req.deliveryId]:
-        prev[req.deliveryId] ?? String(Math.round(req.senderOfferFee)),
-    }));
-    setEtaDrafts((prev) => ({
-      ...prev,
-      [req.deliveryId]: prev[req.deliveryId] ?? defaultEta,
+      [req.deliveryId]: clampOffer(
+        prev[req.deliveryId] ?? req.senderOfferFee,
+        req.fairbandFloor,
+        req.fairbandCeiling
+      ),
     }));
     setExpandedId(req.deliveryId);
-  };
-
-  const handleStepOffer = (req: DeliveryRequest, delta: number) => {
-    const currentRaw = Number(
-      offerDrafts[req.deliveryId] ?? req.senderOfferFee
-    );
-    const base = Number.isFinite(currentRaw) ? currentRaw : req.senderOfferFee;
-    const clamped = Math.max(
-      req.fairbandFloor,
-      Math.min(req.fairbandCeiling, Math.round((base + delta) / 50) * 50)
-    );
-    setOfferDrafts((prev) => ({
-      ...prev,
-      [req.deliveryId]: String(clamped),
-    }));
   };
 
   const handleSignOut = async () => {
@@ -558,6 +831,7 @@ export default function RiderRadarScreen() {
     <SafeAreaView className="flex-1 bg-surface">
       <StatusBar barStyle="dark-content" />
       <ScrollView
+        scrollEnabled={!isSliding}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         className="px-6 pt-4"
@@ -696,24 +970,13 @@ export default function RiderRadarScreen() {
             {requests.map((req) => {
               const pending = pendingBids[req.deliveryId];
               const isExpanded = expandedId === req.deliveryId;
-              const draftText =
-                offerDrafts[req.deliveryId] ??
-                String(Math.round(req.senderOfferFee));
-              const draftNum = Number(draftText);
-              const draftEta = etaDrafts[req.deliveryId] ?? defaultEta;
-              const draftValid =
-                draftText.trim() !== "" &&
-                Number.isFinite(draftNum) &&
-                draftNum >= req.fairbandFloor &&
-                draftNum <= req.fairbandCeiling;
-              const draftDelta = draftValid
-                ? Math.round(draftNum - req.senderOfferFee)
-                : 0;
-              const increaseChips = buildIncreaseChips(
-                req.senderOfferFee,
+              const canAdjust = req.fairbandCeiling > req.fairbandFloor;
+              const draftOffer = clampOffer(
+                offerDrafts[req.deliveryId] ?? req.senderOfferFee,
+                req.fairbandFloor,
                 req.fairbandCeiling
               );
-              const canAdjust = req.fairbandCeiling > req.fairbandFloor;
+              const draftDelta = Math.round(draftOffer - req.senderOfferFee);
 
               return (
                 <View
@@ -751,7 +1014,10 @@ export default function RiderRadarScreen() {
                       <Text className="font-sans text-[10px] text-slate-secondary">
                         Sender offer
                       </Text>
-                      <Text className="font-bold text-xl text-obsidian">
+                      <Text
+                        style={styles.tabularText}
+                        className="font-bold text-xl text-obsidian"
+                      >
                         {formatNaira(req.senderOfferFee)}
                       </Text>
                     </View>
@@ -781,7 +1047,10 @@ export default function RiderRadarScreen() {
                   {pending && !pending.expired ? (
                     <View className="p-3.5 rounded-xl bg-emerald-light/60 border border-emerald-brand/25">
                       <View className="flex-row items-center justify-between mb-2">
-                        <Text className="font-semibold text-sm text-obsidian">
+                        <Text
+                          style={styles.tabularText}
+                          className="font-semibold text-sm text-obsidian"
+                        >
                           Sent {formatNaira(pending.offeredFee)}
                         </Text>
                         <Text className="font-medium text-xs text-emerald-dark">
@@ -815,225 +1084,130 @@ export default function RiderRadarScreen() {
                             delete next[req.deliveryId];
                             return next;
                           });
-                          setOfferDrafts((prev) => ({
-                            ...prev,
-                            [req.deliveryId]: String(pending.offeredFee),
-                          }));
-                          setEtaDrafts((prev) => ({
-                            ...prev,
-                            [req.deliveryId]: pending.etaMinutes,
-                          }));
-                          setExpandedId(req.deliveryId);
+                          if (canAdjust) {
+                            setOfferDrafts((prev) => ({
+                              ...prev,
+                              [req.deliveryId]: clampOffer(
+                                pending.offeredFee,
+                                req.fairbandFloor,
+                                req.fairbandCeiling
+                              ),
+                            }));
+                            setExpandedId(req.deliveryId);
+                          } else {
+                            void handleSubmitBid(
+                              req,
+                              req.senderOfferFee,
+                              defaultEta
+                            );
+                          }
                         }}
                         className="h-11 rounded-xl"
                       />
                     </View>
-                  ) : (
-                    <>
-                      <View className="flex-row gap-2.5">
-                        <View className="flex-1">
-                          <Button
-                            label={`Accept ${formatNaira(req.senderOfferFee)}`}
-                            loading={biddingId === req.deliveryId && !isExpanded}
-                            disabled={biddingId === req.deliveryId}
-                            onPress={() =>
-                              handleSubmitBid(
-                                req,
-                                req.senderOfferFee,
-                                etaDrafts[req.deliveryId] ?? defaultEta
-                              )
-                            }
-                            className="h-12 rounded-xl"
-                          />
-                        </View>
-                        {canAdjust ? (
-                          <Pressable
-                            onPress={() => handleToggleCounter(req)}
-                            disabled={biddingId === req.deliveryId}
-                            className={`h-12 px-4 rounded-xl border flex-row items-center justify-center gap-1.5 ${
-                              isExpanded
-                                ? "bg-obsidian border-obsidian"
-                                : "bg-surface-subtle border-surface-border"
-                            }`}
-                          >
-                            {isExpanded ? (
-                              <X size={15} color="#FFFFFF" />
-                            ) : (
-                              <SlidersHorizontal size={15} color="#0B0F19" />
-                            )}
-                            <Text
-                              className={`font-semibold text-sm ${
-                                isExpanded ? "text-white" : "text-obsidian"
-                              }`}
-                            >
-                              {isExpanded ? "Close" : "Counter"}
-                            </Text>
-                          </Pressable>
-                        ) : null}
+                  ) : isExpanded && canAdjust ? (
+                    <View style={styles.counterPanel}>
+                      <View style={styles.counterHeader}>
+                        <Text style={styles.counterEyebrow}>Counter offer</Text>
+                        <Pressable
+                          onPress={() => handleToggleCounter(req)}
+                          disabled={biddingId === req.deliveryId}
+                          hitSlop={10}
+                          accessibilityRole="button"
+                          accessibilityLabel="Close counter offer"
+                          style={({ pressed }) => [
+                            styles.counterCloseBtn,
+                            pressed && { opacity: 0.7 },
+                          ]}
+                        >
+                          <X size={15} color="#475569" strokeWidth={2.2} />
+                        </Pressable>
                       </View>
 
-                      {isExpanded ? (
-                        <View className="mt-3 pt-3.5 border-t border-surface-border gap-3">
-                          {increaseChips.length > 0 ? (
-                            <View className="flex-row flex-wrap gap-2">
-                              {increaseChips.map((chip) => {
-                                const active =
-                                  Math.round(draftNum) === Math.round(chip.value);
-                                return (
-                                  <Pressable
-                                    key={chip.label}
-                                    onPress={() =>
-                                      setOfferDrafts((prev) => ({
-                                        ...prev,
-                                        [req.deliveryId]: String(
-                                          Math.round(chip.value)
-                                        ),
-                                      }))
-                                    }
-                                    className={`px-3 py-1.5 rounded-full border ${
-                                      active
-                                        ? "bg-emerald-brand border-emerald-brand"
-                                        : "bg-emerald-light border-emerald-brand/25"
-                                    }`}
-                                  >
-                                    <Text
-                                      className={`font-semibold text-xs ${
-                                        active
-                                          ? "text-white"
-                                          : "text-emerald-dark"
-                                      }`}
-                                    >
-                                      {chip.label}
-                                      {chip.label === "Max"
-                                        ? ` (${formatNaira(chip.value)})`
-                                        : ""}
-                                    </Text>
-                                  </Pressable>
-                                );
-                              })}
-                            </View>
-                          ) : (
-                            <Text className="font-sans text-xs text-slate-secondary">
-                              Sender offer is already at the max FairBand limit (
-                              {formatNaira(req.fairbandCeiling)}).
-                            </Text>
-                          )}
+                      <View style={styles.counterReadout}>
+                        <Text style={styles.counterAmount}>
+                          {formatNaira(draftOffer)}
+                        </Text>
+                        <Text
+                          style={[
+                            styles.counterDelta,
+                            draftDelta > 0
+                              ? styles.counterDeltaUp
+                              : draftDelta < 0
+                                ? styles.counterDeltaDown
+                                : styles.counterDeltaFlat,
+                          ]}
+                        >
+                          {draftDelta > 0
+                            ? `+${formatNaira(draftDelta)} above offer`
+                            : draftDelta < 0
+                              ? `−${formatNaira(Math.abs(draftDelta))} below offer`
+                              : "Matches sender offer"}
+                        </Text>
+                      </View>
 
-                          <View className="flex-row items-center gap-2">
-                            <Pressable
-                              onPress={() => handleStepOffer(req, -50)}
-                              disabled={
-                                Number.isFinite(draftNum) &&
-                                draftNum <= req.fairbandFloor
-                              }
-                              className="w-11 h-11 rounded-xl border border-surface-border bg-surface-subtle items-center justify-center"
-                            >
-                              <Minus size={16} color="#0B0F19" />
-                            </Pressable>
+                      <CounterOfferSlider
+                        min={req.fairbandFloor}
+                        max={req.fairbandCeiling}
+                        value={draftOffer}
+                        senderOffer={req.senderOfferFee}
+                        step={OFFER_STEP_NGN}
+                        disabled={biddingId === req.deliveryId}
+                        onChange={(nextVal) =>
+                          setOfferDrafts((prev) => ({
+                            ...prev,
+                            [req.deliveryId]: nextVal,
+                          }))
+                        }
+                        onDragStateChange={setIsSliding}
+                      />
 
-                            <View
-                              className={`flex-1 h-11 rounded-xl border px-3 flex-row items-center bg-surface ${
-                                draftValid
-                                  ? "border-surface-border"
-                                  : "border-red-500"
-                              }`}
-                            >
-                              <Text className="font-bold text-base text-slate-secondary mr-1">
-                                ₦
-                              </Text>
-                              <TextInput
-                                value={draftText}
-                                onChangeText={(val) =>
-                                  setOfferDrafts((prev) => ({
-                                    ...prev,
-                                    [req.deliveryId]: val.replace(/\D/g, ""),
-                                  }))
-                                }
-                                keyboardType="number-pad"
-                                className="flex-1 font-bold text-base text-obsidian p-0"
-                                placeholder={String(
-                                  Math.round(req.senderOfferFee)
-                                )}
-                                placeholderTextColor="#94A3B8"
-                              />
-                            </View>
-
-                            <Pressable
-                              onPress={() => handleStepOffer(req, 50)}
-                              disabled={
-                                Number.isFinite(draftNum) &&
-                                draftNum >= req.fairbandCeiling
-                              }
-                              className="w-11 h-11 rounded-xl border border-surface-border bg-surface-subtle items-center justify-center"
-                            >
-                              <Plus size={16} color="#0B0F19" />
-                            </Pressable>
-                          </View>
-
-                          {!draftValid ? (
-                            <Text className="font-medium text-xs text-red-600 -mt-1.5">
-                              Stay within {formatNaira(req.fairbandFloor)} –{" "}
-                              {formatNaira(req.fairbandCeiling)}
-                            </Text>
-                          ) : null}
-
-                          <View className="flex-row items-center justify-between">
-                            <Text className="font-medium text-xs text-slate-secondary">
-                              Pickup ETA
-                            </Text>
-                            <View className="flex-row gap-1.5">
-                              {etaOptions.map((mins) => {
-                                const active = draftEta === mins;
-                                return (
-                                  <Pressable
-                                    key={mins}
-                                    onPress={() =>
-                                      setEtaDrafts((prev) => ({
-                                        ...prev,
-                                        [req.deliveryId]: mins,
-                                      }))
-                                    }
-                                    className={`px-2.5 py-1 rounded-lg border ${
-                                      active
-                                        ? "bg-obsidian border-obsidian"
-                                        : "bg-surface-subtle border-surface-border"
-                                    }`}
-                                  >
-                                    <Text
-                                      className={`font-semibold text-xs ${
-                                        active
-                                          ? "text-white"
-                                          : "text-obsidian-soft"
-                                      }`}
-                                    >
-                                      {mins}m
-                                    </Text>
-                                  </Pressable>
-                                );
-                              })}
-                            </View>
-                          </View>
-
-                          <Button
-                            label={
-                              !draftValid
-                                ? "Enter valid offer"
-                                : draftDelta > 0
-                                  ? `Send counter · ${formatNaira(draftNum)} (+${formatNaira(draftDelta)})`
-                                  : draftDelta < 0
-                                    ? `Send offer · ${formatNaira(draftNum)} (−${formatNaira(Math.abs(draftDelta))})`
-                                    : `Accept ${formatNaira(draftNum)}`
-                            }
-                            loading={biddingId === req.deliveryId}
-                            disabled={!draftValid || biddingId === req.deliveryId}
-                            onPress={() =>
-                              handleSubmitBid(req, draftNum, draftEta)
-                            }
-                            className="h-12 rounded-xl"
-                          />
-                        </View>
+                      <View style={styles.counterSubmitWrap}>
+                        <Button
+                          label={
+                            draftDelta === 0
+                              ? `Accept ${formatNaira(draftOffer)}`
+                              : `Send offer · ${formatNaira(draftOffer)}`
+                          }
+                          loading={biddingId === req.deliveryId}
+                          disabled={biddingId === req.deliveryId}
+                          onPress={() =>
+                            void handleSubmitBid(req, draftOffer, defaultEta)
+                          }
+                          className="h-12 rounded-xl"
+                        />
+                      </View>
+                    </View>
+                  ) : (
+                    <View className="flex-row gap-2.5">
+                      <View className="flex-1">
+                        <Button
+                          label={`Accept ${formatNaira(req.senderOfferFee)}`}
+                          loading={biddingId === req.deliveryId}
+                          disabled={biddingId === req.deliveryId}
+                          onPress={() =>
+                            void handleSubmitBid(
+                              req,
+                              req.senderOfferFee,
+                              defaultEta
+                            )
+                          }
+                          className="h-12 rounded-xl"
+                        />
+                      </View>
+                      {canAdjust ? (
+                        <Pressable
+                          onPress={() => handleToggleCounter(req)}
+                          disabled={biddingId === req.deliveryId}
+                          className="h-12 px-4 rounded-xl border bg-surface-subtle border-surface-border flex-row items-center justify-center gap-1.5 active:opacity-80"
+                        >
+                          <SlidersHorizontal size={15} color="#0B0F19" />
+                          <Text className="font-semibold text-sm text-obsidian">
+                            Counter
+                          </Text>
+                        </Pressable>
                       ) : null}
-                    </>
+                    </View>
                   )}
                 </View>
               );
@@ -1093,6 +1267,147 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
+  },
+  tabularText: {
+    fontVariant: ["tabular-nums"],
+  },
+  counterPanel: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#E2E8F0",
+    paddingTop: 14,
+  },
+  counterHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  counterEyebrow: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#64748B",
+    letterSpacing: 0.2,
+  },
+  counterCloseBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: "#F1F5F9",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  counterReadout: {
+    alignItems: "center",
+    marginTop: 6,
+    marginBottom: 14,
+  },
+  counterAmount: {
+    fontSize: 32,
+    fontWeight: "700",
+    color: "#0B0F19",
+    letterSpacing: -0.8,
+    fontVariant: ["tabular-nums"],
+  },
+  counterDelta: {
+    fontSize: 12,
+    fontWeight: "600",
+    marginTop: 2,
+    fontVariant: ["tabular-nums"],
+  },
+  counterDeltaUp: {
+    color: "#047857",
+  },
+  counterDeltaDown: {
+    color: "#475569",
+  },
+  counterDeltaFlat: {
+    color: "#64748B",
+  },
+  sliderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  stepBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stepBtnPressed: {
+    backgroundColor: "#E2E8F0",
+  },
+  stepBtnDisabled: {
+    backgroundColor: "#F8FAFC",
+    borderColor: "#F1F5F9",
+    opacity: 0.55,
+  },
+  trackTouchArea: {
+    flex: 1,
+    height: 44,
+    justifyContent: "center",
+  },
+  railBase: {
+    position: "absolute",
+    left: SLIDER_THUMB_RADIUS,
+    right: SLIDER_THUMB_RADIUS,
+    height: SLIDER_RAIL_HEIGHT,
+    borderRadius: SLIDER_RAIL_HEIGHT / 2,
+    backgroundColor: "#E2E8F0",
+  },
+  railFill: {
+    position: "absolute",
+    left: SLIDER_THUMB_RADIUS,
+    height: SLIDER_RAIL_HEIGHT,
+    borderRadius: SLIDER_RAIL_HEIGHT / 2,
+    backgroundColor: "#059669",
+  },
+  anchorTick: {
+    position: "absolute",
+    width: 2,
+    height: 14,
+    borderRadius: 1,
+    backgroundColor: "#0B0F19",
+    opacity: 0.35,
+  },
+  sliderThumb: {
+    position: "absolute",
+    width: SLIDER_THUMB_SIZE,
+    height: SLIDER_THUMB_SIZE,
+    borderRadius: SLIDER_THUMB_RADIUS,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 2.5,
+    borderColor: "#059669",
+    shadowColor: "#0B0F19",
+    shadowOpacity: 0.16,
+    shadowRadius: 5,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 4,
+  },
+  sliderBoundsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 4,
+    paddingHorizontal: 52,
+  },
+  sliderBoundText: {
+    fontSize: 11,
+    fontWeight: "500",
+    color: "#64748B",
+    fontVariant: ["tabular-nums"],
+  },
+  sliderAnchorLabel: {
+    fontSize: 11,
+    fontWeight: "500",
+    color: "#94A3B8",
+    fontVariant: ["tabular-nums"],
+  },
+  counterSubmitWrap: {
+    marginTop: 16,
   },
   progressTrack: {
     width: "100%",

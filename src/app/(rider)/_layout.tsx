@@ -52,6 +52,14 @@ export default function RiderLayout() {
         }}
       />
       <Tabs.Screen name="active-trip/[id]" options={{ href: null }} />
+      <Tabs.Screen
+        name="chat/[deliveryId]"
+        options={{
+          href: null,
+          headerShown: false,
+          tabBarStyle: { display: "none" },
+        }}
+      />
     </Tabs>
   );
 }
