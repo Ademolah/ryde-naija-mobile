@@ -98,6 +98,12 @@ const VALID_PAYMENT_STATUSES = new Set<PaymentStatus>([
   "DISPUTED",
 ]);
 
+const CITY_LABELS: Record<CityCode, string> = {
+  LOS: "Lagos",
+  ABV: "Abuja",
+  PHC: "Port Harcourt",
+};
+
 function parseAmount(value: unknown, fallback = 0): number {
   if (value === null || value === undefined || value === "") return fallback;
   const num = Number(value);
@@ -255,6 +261,40 @@ function formatDistanceAndEta(distanceKm: number, isBicycle: boolean): string {
   const speedKmh = isBicycle ? 14 : 22;
   const etaMinutes = Math.max(1, Math.round((distanceKm / speedKmh) * 60));
   return `${etaMinutes} min · ${distanceLabel}`;
+}
+
+function hasSpecificStreetAddress(address?: string): boolean {
+  if (!address) return false;
+  const trimmed = address.trim();
+  if (trimmed.length < 5) return false;
+
+  // Starts a segment with a house/plot/block/flat number (e.g. "93 Muritala...", ", 28 Agadez...", "Plot 14...")
+  const hasHouseOrPlotNumber =
+    /(?:^|,)\s*(?:(?:no\.?|number|plot|block|blk|flat|suite|apt|unit|house|hse)\.?\s*\d+[a-z0-9/-]*|\d+[a-z]?(?:\s*[-/]\s*\d+[a-z]?)?\s+[a-z])/i.test(
+      trimmed
+    );
+
+  // Matches real street types without falsely matching "St." in "St. Dominic"
+  const hasStreetKeyword =
+    /\b(?:street|road|rd|way|avenue|ave|crescent|cres|close|drive|dr|lane|ln|boulevard|blvd|expressway|expwy)\b/i.test(
+      trimmed
+    ) || /\bst\.?(?:\s*,|\s*$)/i.test(trimmed);
+
+  return hasHouseOrPlotNumber || hasStreetKeyword;
+}
+
+function formatNavigationAddress(address: string, cityCode: CityCode): string {
+  const parts = [address.trim()];
+  const lower = address.toLowerCase();
+  const cityLabel = CITY_LABELS[cityCode];
+
+  if (!lower.includes(cityLabel.toLowerCase())) {
+    parts.push(cityLabel);
+  }
+  if (!lower.includes("nigeria")) {
+    parts.push("Nigeria");
+  }
+  return parts.join(", ");
 }
 
 function mapRowToDetails(
@@ -709,8 +749,9 @@ export default function ActiveTripScreen() {
   const handleOpenNavigation = useCallback(async () => {
     const targetCoord =
       stage === "pickup" ? delivery?.pickup : delivery?.dropoff;
-    const targetAddress =
-      stage === "pickup" ? delivery?.pickupAddress : delivery?.dropoffAddress;
+    const targetAddress = (
+      stage === "pickup" ? delivery?.pickupAddress : delivery?.dropoffAddress
+    )?.trim();
 
     if (!targetCoord && !targetAddress) {
       toast.warning(
@@ -720,27 +761,66 @@ export default function ActiveTripScreen() {
       return;
     }
 
-    const dest = targetCoord
-      ? `${targetCoord.lat},${targetCoord.lng}`
-      : encodeURIComponent(targetAddress!);
+    const preferAddress =
+      Boolean(targetAddress) &&
+      (!targetCoord || hasSpecificStreetAddress(targetAddress));
 
-    const googleUrl = `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=${isBicycle ? "bicycling" : "driving"}`;
+    const navAddress =
+      preferAddress && targetAddress
+        ? formatNavigationAddress(targetAddress, cityCode)
+        : undefined;
+
+    const encodedAddress = navAddress ? encodeURIComponent(navAddress) : "";
+    const coordParam = targetCoord
+      ? `${targetCoord.lat},${targetCoord.lng}`
+      : "";
+    const encodedCoord = targetCoord
+      ? `${targetCoord.lat}%2C${targetCoord.lng}`
+      : "";
+
+    const destParam = navAddress ? encodedAddress : coordParam;
+
+    // Nigeria (NG) is officially supported for two-wheeler routing
+    const googleTravelMode = isBicycle
+      ? "bicycling"
+      : vehicleClass === "BIKE"
+        ? "two-wheeler"
+        : "driving";
+
+    const googleUrl = `https://www.google.com/maps/dir/?api=1&destination=${destParam}&travelmode=${googleTravelMode}&dir_action=navigate`;
+
+    const wazeUrl = navAddress
+      ? `https://waze.com/ul?q=${encodedAddress}&navigate=yes`
+      : `https://waze.com/ul?ll=${encodedCoord}&navigate=yes`;
+
+    // Legacy Apple Maps URLs support dirflg=d/w/r across all iOS versions
+    const appleMapsUrl = `https://maps.apple.com/?daddr=${destParam}&dirflg=d`;
+
     const primaryUrl =
       preferredNavApp === "WAZE"
-        ? `https://waze.com/ul?${targetCoord ? `ll=${dest}` : `q=${dest}`}&navigate=yes`
+        ? wazeUrl
         : preferredNavApp === "APPLE_MAPS" && Platform.OS === "ios"
-          ? `maps://?daddr=${dest}&dirflg=d`
+          ? appleMapsUrl
           : googleUrl;
 
     try {
-      const canOpen = await Linking.canOpenURL(primaryUrl);
-      await Linking.openURL(canOpen ? primaryUrl : googleUrl);
+      await Linking.openURL(primaryUrl);
     } catch {
-      await Linking.openURL(googleUrl).catch(() =>
-        toast.error("Could not open maps", "Please open your maps app manually.")
-      );
+      if (primaryUrl !== googleUrl) {
+        await Linking.openURL(googleUrl).catch(() =>
+          toast.error(
+            "Could not open maps",
+            "Please open your maps app manually."
+          )
+        );
+      } else {
+        toast.error(
+          "Could not open maps",
+          "Please open your maps app manually."
+        );
+      }
     }
-  }, [stage, delivery, preferredNavApp, isBicycle]);
+  }, [stage, delivery, cityCode, vehicleClass, preferredNavApp, isBicycle]);
 
   const handleCallRecipient = useCallback(async () => {
     const raw = delivery?.recipientPhone ?? "";
