@@ -15,7 +15,6 @@ import { api } from "@/lib/api";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { AddressAutocompleteInput } from "@/components/places/AddressAutocompleteInput";
-import { DropPinModal } from "@/components/places/DropPinModal";
 import {
   CITY_OPTIONS,
   estimateRoadDistanceKm,
@@ -47,9 +46,6 @@ export default function CreateDeliveryScreen() {
   const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>("EXPRESS");
   const [pickup, setPickup] = useState<PlaceSuggestion | null>(null);
   const [dropoff, setDropoff] = useState<PlaceSuggestion | null>(null);
-
-  const [pinTarget, setPinTarget] = useState<"pickup" | "dropoff" | null>(null);
-  const [pinDraftQuery, setPinDraftQuery] = useState("");
 
   const [recipientName, setRecipientName] = useState("");
   const [recipientPhone, setRecipientPhone] = useState("+234");
@@ -119,25 +115,11 @@ export default function CreateDeliveryScreen() {
     setOfferFee(next);
   };
 
-  const handleOpenDropPin = (target: "pickup" | "dropoff", draftQuery: string) => {
-    setPinDraftQuery(draftQuery);
-    setPinTarget(target);
-  };
-
-  const handlePinSaved = (saved: PlaceSuggestion) => {
-    if (pinTarget === "pickup") {
-      setPickup(saved);
-    } else if (pinTarget === "dropoff") {
-      setDropoff(saved);
-    }
-    setPinTarget(null);
-  };
-
   const handleSubmit = async () => {
     if (!pickup || !dropoff || distanceKm === null) {
       toast.warning(
         "Select both addresses",
-        "Pick your pickup and drop-off from suggestions or add a missing pin."
+        "Pick a suggestion or tap to use your typed address for pickup and drop-off."
       );
       return;
     }
@@ -258,13 +240,12 @@ export default function CreateDeliveryScreen() {
           <View className="gap-4 mb-6">
             <AddressAutocompleteInput
               label="Pickup address"
-              placeholder="Search street, estate, or landmark"
+              placeholder="Type street, house number, or landmark"
               cityCode={cityCode}
               value={pickup}
               biasCoords={dropoff ? { lat: dropoff.lat, lng: dropoff.lng } : null}
               onSelect={setPickup}
               onClear={() => setPickup(null)}
-              onPressDropPin={(draft) => handleOpenDropPin("pickup", draft)}
             />
             <AddressAutocompleteInput
               label="Drop-off address"
@@ -274,7 +255,6 @@ export default function CreateDeliveryScreen() {
               biasCoords={pickup ? { lat: pickup.lat, lng: pickup.lng } : null}
               onSelect={setDropoff}
               onClear={() => setDropoff(null)}
-              onPressDropPin={(draft) => handleOpenDropPin("dropoff", draft)}
             />
           </View>
 
@@ -414,14 +394,6 @@ export default function CreateDeliveryScreen() {
           />
         </ScrollView>
       </KeyboardAvoidingView>
-
-      <DropPinModal
-        visible={pinTarget !== null}
-        cityCode={cityCode}
-        initialQuery={pinDraftQuery}
-        onClose={() => setPinTarget(null)}
-        onSaved={handlePinSaved}
-      />
     </SafeAreaView>
   );
 }

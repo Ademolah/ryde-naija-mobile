@@ -9,15 +9,17 @@ import {
 import * as Haptics from "expo-haptics";
 import {
   CheckCircle2,
+  CornerDownLeft,
   MapPin,
   Navigation,
-  PlusCircle,
   Search,
   X,
 } from "lucide-react-native";
 import {
   extractApiError,
   getCityLabel,
+  looksLikeSpecificAddress,
+  resolveCustomAddress,
   searchPlaces,
   type CityCode,
   type PlaceSuggestion,
@@ -31,7 +33,6 @@ interface AddressAutocompleteInputProps {
   biasCoords?: { lat: number; lng: number } | null;
   onSelect: (place: PlaceSuggestion) => void;
   onClear: () => void;
-  onPressDropPin: (draftQuery: string) => void;
 }
 
 export function AddressAutocompleteInput({
@@ -42,28 +43,53 @@ export function AddressAutocompleteInput({
   biasCoords,
   onSelect,
   onClear,
-  onPressDropPin,
 }: AddressAutocompleteInputProps) {
   const [query, setQuery] = useState(value?.name ?? "");
   const [focused, setFocused] = useState(false);
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [resolvingCustom, setResolvingCustom] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [attribution, setAttribution] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<PlaceSuggestion[]>([]);
 
   const prevCityRef = useRef<CityCode>(cityCode);
   const requestSeqRef = useRef(0);
+  const resolveSeqRef = useRef(0);
+  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
   const biasLat = biasCoords?.lat;
   const biasLng = biasCoords?.lng;
 
-  // Sync display text whenever parent selects a place (e.g. from DropPinModal)
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+      searchAbortRef.current?.abort();
+    };
+  }, []);
+
+  const cancelPendingSearch = () => {
+    requestSeqRef.current += 1;
+    if (searchTimerRef.current) {
+      clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+  };
+
+  // Sync display text whenever parent updates selection
   useEffect(() => {
     if (value) {
       setQuery(value.name);
       setOpen(false);
       setSuggestions([]);
       setErrorMsg(null);
+      setResolvingCustom(false);
     }
   }, [value?.placeId, value?.name]);
 
@@ -71,12 +97,15 @@ export function AddressAutocompleteInput({
   useEffect(() => {
     if (prevCityRef.current !== cityCode) {
       prevCityRef.current = cityCode;
+      cancelPendingSearch();
+      resolveSeqRef.current += 1;
       setQuery("");
       setSuggestions([]);
       setAttribution(null);
       setErrorMsg(null);
       setOpen(false);
       setLoading(false);
+      setResolvingCustom(false);
     }
   }, [cityCode]);
 
@@ -96,6 +125,7 @@ export function AddressAutocompleteInput({
 
     const seq = ++requestSeqRef.current;
     const controller = new AbortController();
+    searchAbortRef.current = controller;
 
     const timer = setTimeout(async () => {
       setLoading(true);
@@ -106,35 +136,45 @@ export function AddressAutocompleteInput({
           cityCode,
           lat: biasLat,
           lng: biasLng,
-          limit: 8,
+          limit: 6,
           signal: controller.signal,
         });
-        if (seq !== requestSeqRef.current) return;
+        if (seq !== requestSeqRef.current || !mountedRef.current) return;
         setSuggestions(res.suggestions);
         setAttribution(res.attribution);
       } catch (err: unknown) {
         const e = err as { name?: string; code?: string };
-        if (e?.name === "CanceledError" || e?.name === "AbortError" || e?.code === "ERR_CANCELED") {
+        if (
+          e?.name === "CanceledError" ||
+          e?.name === "AbortError" ||
+          e?.code === "ERR_CANCELED"
+        ) {
           return;
         }
-        if (seq !== requestSeqRef.current) return;
+        if (seq !== requestSeqRef.current || !mountedRef.current) return;
         setErrorMsg(extractApiError(err, "Could not search addresses."));
         setSuggestions([]);
         setAttribution(null);
       } finally {
-        if (seq === requestSeqRef.current) {
+        if (seq === requestSeqRef.current && mountedRef.current) {
           setLoading(false);
         }
       }
     }, 280);
 
+    searchTimerRef.current = timer;
+
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (searchTimerRef.current === timer) searchTimerRef.current = null;
+      if (searchAbortRef.current === controller) searchAbortRef.current = null;
     };
   }, [query, cityCode, biasLat, biasLng, open, value]);
 
   const handleChangeText = (text: string) => {
+    resolveSeqRef.current += 1;
+    setResolvingCustom(false);
     setQuery(text);
     if (value) {
       onClear();
@@ -144,42 +184,104 @@ export function AddressAutocompleteInput({
 
   const handleClear = () => {
     void Haptics.selectionAsync();
+    cancelPendingSearch();
+    resolveSeqRef.current += 1;
     setQuery("");
     setSuggestions([]);
     setAttribution(null);
     setErrorMsg(null);
     setOpen(false);
+    setLoading(false);
+    setResolvingCustom(false);
     onClear();
   };
 
   const handlePick = (item: PlaceSuggestion) => {
     void Haptics.selectionAsync();
+    cancelPendingSearch();
+    resolveSeqRef.current += 1;
     setQuery(item.name);
     setOpen(false);
     setSuggestions([]);
     setErrorMsg(null);
+    setResolvingCustom(false);
     onSelect(item);
   };
 
-  const showDropdown = open && !value && query.trim().length >= 2;
+  const handleUseCustom = async () => {
+    const trimmed = query.trim();
+    if (trimmed.length < 3 || resolvingCustom) return;
+
+    void Haptics.selectionAsync();
+    cancelPendingSearch();
+    const seq = ++resolveSeqRef.current;
+    setLoading(false);
+    setResolvingCustom(true);
+
+    const customPlace = await resolveCustomAddress({
+      rawQuery: trimmed,
+      cityCode,
+      biasCoords:
+        typeof biasLat === "number" && typeof biasLng === "number"
+          ? { lat: biasLat, lng: biasLng }
+          : null,
+      existingSuggestions: suggestions,
+    });
+
+    if (!mountedRef.current || seq !== resolveSeqRef.current) return;
+
+    setResolvingCustom(false);
+    setQuery(customPlace.name);
+    setOpen(false);
+    setSuggestions([]);
+    setAttribution(null);
+    setErrorMsg(null);
+    onSelect(customPlace);
+  };
+
+  const trimmed = query.trim();
+  const canUseCustom = trimmed.length >= 3;
+  const showDropdown = open && !value && trimmed.length >= 2;
+  const pinCustomToTop =
+    canUseCustom &&
+    (loading || suggestions.length === 0 || looksLikeSpecificAddress(trimmed));
   const cityLabel = getCityLabel(cityCode);
+
+  const renderUseCustomRow = (withTopBorder: boolean) => (
+    <Pressable
+      key="use-custom-address"
+      onPress={() => void handleUseCustom()}
+      disabled={resolvingCustom}
+      className={`flex-row items-center gap-3 px-3.5 py-3 bg-surface-subtle active:opacity-80 ${
+        withTopBorder ? "border-t border-surface-border" : ""
+      }`}
+    >
+      <View className="w-7 h-7 rounded-full bg-obsidian items-center justify-center">
+        {resolvingCustom ? (
+          <ActivityIndicator size="small" color="#FFFFFF" />
+        ) : (
+          <CornerDownLeft size={14} color="#FFFFFF" />
+        )}
+      </View>
+      <View className="flex-1">
+        <Text
+          numberOfLines={1}
+          className="text-sm font-semibold text-obsidian"
+        >
+          Use &ldquo;{trimmed}&rdquo;
+        </Text>
+        <Text className="text-xs text-slate-secondary mt-0.5">
+          {resolvingCustom
+            ? "Pinpointing address..."
+            : `Use exact address in ${cityLabel}`}
+        </Text>
+      </View>
+    </Pressable>
+  );
 
   return (
     <View>
-      <View className="flex-row items-center justify-between mb-1.5">
-        <Text className="font-medium text-sm text-obsidian">{label}</Text>
-        <Pressable
-          onPress={() => {
-            setOpen(false);
-            onPressDropPin(query.trim());
-          }}
-          hitSlop={8}
-        >
-          <Text className="font-medium text-xs text-slate-secondary">
-            Add missing place
-          </Text>
-        </Pressable>
-      </View>
+      <Text className="font-medium text-sm text-obsidian mb-1.5">{label}</Text>
 
       <View
         className={`flex-row items-center gap-2.5 rounded-xl border bg-surface px-3.5 py-3 ${
@@ -192,18 +294,23 @@ export function AddressAutocompleteInput({
           onChangeText={handleChangeText}
           onFocus={() => {
             setFocused(true);
-            if (!value && query.trim().length >= 2) {
+            if (!value && trimmed.length >= 2) {
               setOpen(true);
             }
           }}
           onBlur={() => setFocused(false)}
+          onSubmitEditing={() => {
+            if (!value && canUseCustom) {
+              void handleUseCustom();
+            }
+          }}
           placeholder={placeholder}
           placeholderTextColor="#94A3B8"
-          returnKeyType="search"
+          returnKeyType="done"
           autoCorrect={false}
           className="flex-1 text-sm text-obsidian p-0"
         />
-        {loading ? (
+        {loading || resolvingCustom ? (
           <ActivityIndicator size="small" color="#0B0F19" />
         ) : query.length > 0 ? (
           <Pressable onPress={handleClear} hitSlop={8}>
@@ -219,13 +326,16 @@ export function AddressAutocompleteInput({
             {value.source === "senddly" ? (
               <CheckCircle2 size={13} color="#059669" />
             ) : (
-              <MapPin size={13} color="#64748B" />
+              <MapPin
+                size={13}
+                color={value.source === "custom" ? "#0B0F19" : "#64748B"}
+              />
             )}
             <Text
               numberOfLines={1}
               className="text-xs text-slate-secondary flex-1"
             >
-              {value.subtitle || `${value.lat.toFixed(4)}, ${value.lng.toFixed(4)}`}
+              {value.subtitle || cityLabel}
             </Text>
           </View>
           {value.plusCode ? (
@@ -236,21 +346,31 @@ export function AddressAutocompleteInput({
         </View>
       ) : null}
 
-      {/* Autocomplete dropdown (mapped inside View — safe inside ScrollView) */}
+      {/* Autocomplete dropdown */}
       {showDropdown ? (
         <View className="mt-1.5 rounded-xl border border-surface-border bg-surface overflow-hidden">
+          {pinCustomToTop ? renderUseCustomRow(false) : null}
+
           {loading && suggestions.length === 0 ? (
-            <View className="flex-row items-center gap-2 px-3.5 py-3">
+            <View
+              className={`flex-row items-center gap-2 px-3.5 py-3 ${
+                pinCustomToTop ? "border-t border-surface-border" : ""
+              }`}
+            >
               <ActivityIndicator size="small" color="#0B0F19" />
               <Text className="text-xs text-slate-secondary">
                 Searching {cityLabel}...
               </Text>
             </View>
           ) : errorMsg ? (
-            <Text className="text-xs text-red-600 px-3.5 py-3">{errorMsg}</Text>
-          ) : suggestions.length === 0 ? (
-            <Text className="text-xs text-slate-secondary px-3.5 py-3">
-              No matches found in {cityLabel}.
+            <Text
+              className={`text-xs text-slate-secondary px-3.5 py-3 ${
+                pinCustomToTop ? "border-t border-surface-border" : ""
+              }`}
+            >
+              {canUseCustom
+                ? "Tap above to continue with your exact address."
+                : errorMsg}
             </Text>
           ) : (
             suggestions.map((item, idx) => (
@@ -258,7 +378,9 @@ export function AddressAutocompleteInput({
                 key={`${item.source}:${item.placeId}`}
                 onPress={() => handlePick(item)}
                 className={`flex-row items-center gap-3 px-3.5 py-3 active:bg-surface-subtle ${
-                  idx > 0 ? "border-t border-surface-border" : ""
+                  pinCustomToTop || idx > 0
+                    ? "border-t border-surface-border"
+                    : ""
                 }`}
               >
                 <View className="w-7 h-7 rounded-full bg-surface-subtle items-center justify-center">
@@ -306,19 +428,9 @@ export function AddressAutocompleteInput({
             ))
           )}
 
-          {/* Persistent fallback to save brand-new estates/gates into senddly_places */}
-          <Pressable
-            onPress={() => {
-              setOpen(false);
-              onPressDropPin(query.trim());
-            }}
-            className="flex-row items-center gap-2.5 px-3.5 py-3 bg-surface-subtle border-t border-surface-border active:opacity-80"
-          >
-            <PlusCircle size={15} color="#0B0F19" />
-            <Text className="text-xs font-semibold text-obsidian flex-1">
-              Can&apos;t find it? Save a pin &amp; landmark note
-            </Text>
-          </Pressable>
+          {canUseCustom && !pinCustomToTop
+            ? renderUseCustomRow(true)
+            : null}
 
           {/* ODbL attribution shown only when OpenStreetMap results are present */}
           {attribution ? (
