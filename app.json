@@ -45,12 +45,7 @@
           "defaultChannel": "dispatch-alerts-v2"
         }
       ],
-      [
-        "react-native-maps",
-        {
-          "androidGoogleMapsApiKey": "AIzaSyCgtkfb2dBvxQ164x_YyVbe2se5WH4qoOs"
-        }
-      ],
+      "react-native-maps",
       [
         "expo-build-properties",
         {
