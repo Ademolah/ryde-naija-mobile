@@ -34,6 +34,11 @@ import { api } from "@/lib/api";
 import { formatCourierVehicleSummary } from "@/lib/auth-routing";
 import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
+import {
+  buzzForNewOffer,
+  cancelOfferBuzz,
+  resetOfferBuzzCache,
+} from "@/lib/offer-buzz";
 import { useAuthStore } from "@/store/auth.store";
 import { Button } from "@/components/ui/Button";
 import { AccountMenuSheet } from "@/components/settings/AccountMenuSheet";
@@ -546,6 +551,7 @@ export default function RiderRadarScreen() {
 
     const onNewRequest = (payload: DeliveryRequest) => {
       if (!mounted) return;
+      buzzForNewOffer(payload.deliveryId, { enabled: isApproved && isOnline });
       setRequests((prev) => [
         payload,
         ...prev.filter((r) => r.deliveryId !== payload.deliveryId),
@@ -560,6 +566,7 @@ export default function RiderRadarScreen() {
 
     const onAssigned = (payload: { deliveryId: string }) => {
       if (!mounted) return;
+      cancelOfferBuzz();
       setIsSliding(false);
       setPendingBids((prev) => {
         const next = { ...prev };
@@ -708,6 +715,9 @@ export default function RiderRadarScreen() {
       );
       return;
     }
+    if (!next) {
+      cancelOfferBuzz();
+    }
     setIsOnline(next);
   };
 
@@ -801,6 +811,7 @@ export default function RiderRadarScreen() {
     });
     if (!result.confirmed) return;
 
+    resetOfferBuzzCache();
     await signOut();
     router.replace("/(auth)/onboarding");
   };

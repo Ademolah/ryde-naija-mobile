@@ -1,5 +1,5 @@
 import "../../global.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import {
@@ -12,14 +12,21 @@ import {
 import * as SplashScreen from "expo-splash-screen";
 import { FeedbackHost } from "@/components/ui/FeedbackHost";
 import { useAuthStore } from "@/store/auth.store";
-import { configureNotificationHandler,
-   registerForPushNotificationsAsync } from "@/lib/notifications";
-
+import {
+  configureNotificationHandler,
+  registerForPushNotificationsAsync,
+} from "@/lib/notifications";
 import { useNotificationRouting } from "@/hooks/useNotificationRouting";
+
+const MIN_SPLASH_MS = 1800;
 
 configureNotificationHandler();
 
-SplashScreen.preventAutoHideAsync();
+SplashScreen.preventAutoHideAsync().catch(() => {});
+SplashScreen.setOptions({
+  duration: 400,
+  fade: true,
+});
 
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
@@ -28,19 +35,28 @@ export default function RootLayout() {
     PlusJakartaSans_600SemiBold,
     PlusJakartaSans_700Bold,
   });
+  const [minSplashDone, setMinSplashDone] = useState(false);
 
   const userId = useAuthStore((s) => s.user?.id ?? null);
   const registeredUserIdRef = useRef<string | null>(null);
-  useNotificationRouting(Boolean(fontsLoaded || fontError));
+  const fontsReady = Boolean(fontsLoaded || fontError);
+  const appReady = fontsReady && minSplashDone;
+
+  useNotificationRouting(appReady);
 
   useEffect(() => {
-    if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync();
+    const timer = setTimeout(() => setMinSplashDone(true), MIN_SPLASH_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (appReady) {
+      SplashScreen.hideAsync().catch(() => {});
     }
-  }, [fontsLoaded, fontError]);
+  }, [appReady]);
 
   useEffect(() => {
-    if (!fontsLoaded && !fontError) return;
+    if (!fontsReady) return;
 
     if (!userId) {
       registeredUserIdRef.current = null;
@@ -62,9 +78,9 @@ export default function RootLayout() {
         }
         console.warn("[PUSH] Registration failed:", err);
       });
-  }, [userId, fontsLoaded, fontError]);
+  }, [userId, fontsReady]);
 
-  if (!fontsLoaded && !fontError) {
+  if (!appReady) {
     return null;
   }
 

@@ -1,9 +1,12 @@
 import { View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Tabs } from "expo-router";
 import { Compass, Settings, Wallet } from "lucide-react-native";
 import { ActiveTripBanner } from "@/components/rider/ActiveTripBanner";
 
 export default function RiderLayout() {
+  const insets = useSafeAreaInsets();
+  const bottomInset = Math.max(insets.bottom, 10);
   return (
     <View style={{ flex: 1 }}>
       <Tabs
@@ -11,12 +14,13 @@ export default function RiderLayout() {
           headerShown: false,
           tabBarActiveTintColor: "#0B0F19",
           tabBarInactiveTintColor: "#94A3B8",
+          tabBarHideOnKeyboard: true,
           tabBarStyle: {
             backgroundColor: "#FFFFFF",
             borderTopColor: "#E2E8F0",
             borderTopWidth: 1,
-            height: 64,
-            paddingBottom: 10,
+            height: 58 + bottomInset,
+            paddingBottom: bottomInset,
             paddingTop: 8,
             elevation: 0,
             shadowOpacity: 0,

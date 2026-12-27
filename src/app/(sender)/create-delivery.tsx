@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
-  Platform,
+  
   Pressable,
   ScrollView,
   Text,
@@ -191,13 +191,13 @@ export default function CreateDeliveryScreen() {
   return (
     <SafeAreaView className="flex-1 bg-surface">
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior="padding"
         className="flex-1"
       >
         <ScrollView
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: 36 }}
+          contentContainerStyle={{ paddingBottom: 48 }}
           className="px-6 pt-4"
         >
           {/* Header */}

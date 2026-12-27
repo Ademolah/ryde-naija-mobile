@@ -5,12 +5,21 @@ import Constants from "expo-constants";
 import { api } from "@/lib/api";
 import { useChatStore } from "@/store/chat.store";
 
-export const DISPATCH_CHANNEL_ID = "dispatch-alerts";
+export const DISPATCH_CHANNEL_ID = "dispatch-alerts-v2";
 export const CHAT_CHANNEL_ID = "chat-messages";
+
+// Matches Android double-buzz pattern in src/lib/offer-buzz.ts
+const DISPATCH_VIBRATION_PATTERN = [0, 250, 120, 250];
 
 // Confirm sender route group in the find command at the bottom before Batch 4
 export const RIDER_CHAT_PATHNAME = "/(rider)/chat/[deliveryId]";
 export const SENDER_CHAT_PATHNAME = "/(sender)/chat/[deliveryId]";
+export const RIDER_RADAR_PATHNAME = "/(rider)/radar";
+export const RIDER_ACTIVE_TRIP_PATHNAME = "/(rider)/active-trip/[id]";
+export const SENDER_HOME_PATHNAME = "/(sender)/home";
+export const SENDER_TRACK_PATHNAME = "/(sender)/track/[id]";
+
+
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -71,9 +80,12 @@ async function ensureAndroidChannels(): Promise<void> {
     await Notifications.setNotificationChannelAsync(DISPATCH_CHANNEL_ID, {
       name: "Dispatch Alerts",
       importance: Notifications.AndroidImportance.MAX,
+      enableVibrate: true,
+      vibrationPattern: DISPATCH_VIBRATION_PATTERN,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
     });
   } catch (err) {
-    console.warn("[PUSH] Failed to set dispatch-alerts channel:", err);
+    console.warn("[PUSH] Failed to set dispatch-alerts-v2 channel:", err);
   }
 
   try {
@@ -135,18 +147,36 @@ export function resolveNotificationRoute(
   const type = typeof data.type === "string" ? data.type : null;
   const deliveryId =
     typeof data.deliveryId === "string" ? data.deliveryId : null;
+  const hasValidId = Boolean(deliveryId && UUID_PATTERN.test(deliveryId));
+  const isRider = userRole === "RIDER";
+  const isSender = userRole === "SENDER" || userRole === "MERCHANT";
 
   switch (type) {
     case "CHAT_MESSAGE": {
-      if (!deliveryId || !UUID_PATTERN.test(deliveryId)) return null;
-      if (userRole === "RIDER") {
-        return { pathname: RIDER_CHAT_PATHNAME, params: { deliveryId } };
-      }
-      if (userRole === "SENDER" || userRole === "MERCHANT") {
-        return { pathname: SENDER_CHAT_PATHNAME, params: { deliveryId } };
-      }
+      if (!hasValidId || !deliveryId) return null;
+      if (isRider) return { pathname: RIDER_CHAT_PATHNAME, params: { deliveryId } };
+      if (isSender) return { pathname: SENDER_CHAT_PATHNAME, params: { deliveryId } };
       return null;
     }
+    case "NEW_REQUEST":
+      return isRider ? { pathname: RIDER_RADAR_PATHNAME, params: {} } : null;
+    case "DELIVERY_ASSIGNED":
+      return isRider && hasValidId && deliveryId
+        ? { pathname: RIDER_ACTIVE_TRIP_PATHNAME, params: { id: deliveryId } }
+        : null;
+    case "DELIVERY_CANCELLED":
+      if (isRider) return { pathname: RIDER_RADAR_PATHNAME, params: {} };
+      if (isSender) return { pathname: SENDER_HOME_PATHNAME, params: {} };
+      return null;
+    case "BID_RECEIVED":
+    case "RIDER_APPROACHING":
+    case "DELIVERY_STATUS_CHANGED":
+    case "DELIVERY_DELIVERED":
+      return isSender && hasValidId && deliveryId
+        ? { pathname: SENDER_TRACK_PATHNAME, params: { id: deliveryId } }
+        : isSender
+          ? { pathname: SENDER_HOME_PATHNAME, params: {} }
+          : null;
     default:
       return null;
   }

@@ -4,7 +4,6 @@ import {
   Text,
   Pressable,
   KeyboardAvoidingView,
-  Platform,
   ScrollView,
   TextInput,
 } from "react-native";
@@ -186,7 +185,7 @@ export default function LoginScreen() {
   return (
     <SafeAreaView className="flex-1 bg-surface">
       <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        behavior="padding"
         className="flex-1"
       >
         <ScrollView
