@@ -192,6 +192,7 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
   const cursorRef = useRef<{ before: string; beforeId: string } | null>(null);
   const loadingMoreRef = useRef(false);
   const isMountedRef = useRef(true);
+  const deliveryStatusRef = useRef("");
   const activeStateRef = useRef<{ canSend: boolean; viewerRole: ChatViewerRole | null }>({
     canSend: false,
     viewerRole: null,
@@ -223,10 +224,12 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
   const [isReconnecting, setIsReconnecting] = useState(false);
   const [remoteTyping, setRemoteTyping] = useState(false);
   const [draft, setDraft] = useState("");
+  const [sendPressed, setSendPressed] = useState(false);
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
 
   activeStateRef.current = { canSend, viewerRole };
+  deliveryStatusRef.current = deliveryStatus;
 
   // Track active chat thread for foreground notification suppression
   useEffect(() => {
@@ -259,17 +262,32 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
     };
   }, []);
 
+  // React to closures recorded elsewhere in the store without refetching the thread
+  useEffect(() => {
+    if (!cachedClosure) return;
+    const wasCanSend = activeStateRef.current.canSend;
+    setChatState("CLOSED");
+    setCanSend(false);
+    setDeliveryStatus((prev) => prev || cachedClosure.status);
+    setClosedReason(getClosedBannerText(cachedClosure.status, cachedClosure.reason));
+    setRemoteTyping(false);
+    setCounterparty((prev) => (prev ? { ...prev, phoneNumber: null } : prev));
+    if (wasCanSend) Keyboard.dismiss();
+  }, [cachedClosure]);
+
   const applyClosedState = useCallback(
     (event: ChatClosedEvent) => {
       if (!isMountedRef.current) return;
+      const wasCanSend = activeStateRef.current.canSend;
+      const reasonText = getClosedBannerText(event.status, event.reason);
       setChatState("CLOSED");
       setCanSend(false);
       setDeliveryStatus(event.status);
-      setClosedReason(getClosedBannerText(event.status, event.reason));
+      setClosedReason(reasonText);
       setRemoteTyping(false);
       setCounterparty((prev) => (prev ? { ...prev, phoneNumber: null } : prev));
-      markDeliveryClosed(event);
-      Keyboard.dismiss();
+      markDeliveryClosed({ ...event, reason: reasonText });
+      if (wasCanSend) Keyboard.dismiss();
     },
     [markDeliveryClosed]
   );
@@ -299,25 +317,33 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
         const res = await fetchDeliveryMessages(deliveryId, { limit: 30 });
         if (!isMountedRef.current) return;
 
+        const existingClosure =
+          useChatStore.getState().closedByDelivery[deliveryId];
+
         setTrackingCode(res.trackingCode);
         setDeliveryStatus(res.status);
         setViewerRole(res.viewerRole);
         setCounterparty(res.counterparty);
 
         const nextClosed =
-          res.chatState === "CLOSED" || Boolean(cachedClosure);
+          res.chatState === "CLOSED" || Boolean(existingClosure);
         setChatState(nextClosed ? "CLOSED" : res.chatState);
         setCanSend(nextClosed ? false : res.canSend);
 
         if (nextClosed) {
-          setClosedReason(
-            getClosedBannerText(res.status, cachedClosure?.reason ?? null)
+          const reasonText = getClosedBannerText(
+            res.status,
+            existingClosure?.reason ?? null
           );
+          setClosedReason(reasonText);
           markDeliveryClosed({
             deliveryId: res.deliveryId,
             status: res.status,
-            closedAt: res.closedAt ?? new Date().toISOString(),
-            reason: getClosedBannerText(res.status, cachedClosure?.reason ?? null),
+            closedAt:
+              res.closedAt ??
+              existingClosure?.closedAt ??
+              new Date().toISOString(),
+            reason: reasonText,
           });
         } else {
           setClosedReason(null);
@@ -326,7 +352,9 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
         setMessages((prev) => {
           // Keep unsent local drafts intact during silent refreshes
           const pendingLocal = silent
-            ? prev.filter((m) => m.localStatus === "sending" || m.localStatus === "failed")
+            ? prev.filter(
+                (m) => m.localStatus === "sending" || m.localStatus === "failed"
+              )
             : [];
           return mergeMessageList(pendingLocal, res.messages);
         });
@@ -354,7 +382,7 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
         }
       }
     },
-    [deliveryId, cachedClosure, clearUnread, markDeliveryClosed]
+    [deliveryId, clearUnread, markDeliveryClosed]
   );
 
   useEffect(() => {
@@ -367,7 +395,11 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
       if (!socket?.connected || !activeStateRef.current.canSend) return;
 
       const now = Date.now();
-      if (isTyping && typingActiveRef.current && now - lastTypingEmitRef.current < TYPING_THROTTLE_MS) {
+      if (
+        isTyping &&
+        typingActiveRef.current &&
+        now - lastTypingEmitRef.current < TYPING_THROTTLE_MS
+      ) {
         return;
       }
 
@@ -387,9 +419,13 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
       socket.emit("chat:room:join", deliveryId, (ack?: ChatRoomJoinAck) => {
         if (!mounted || !ack) return;
         if (ack.ok && ack.chatState === "CLOSED") {
+          const wasCanSend = activeStateRef.current.canSend;
           setChatState("CLOSED");
           setCanSend(false);
-          setClosedReason((prev) => prev ?? getClosedBannerText(deliveryStatus));
+          setClosedReason(
+            (prev) => prev ?? getClosedBannerText(deliveryStatusRef.current)
+          );
+          if (wasCanSend) Keyboard.dismiss();
         }
       });
     };
@@ -518,7 +554,6 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
   }, [
     deliveryId,
     user?.id,
-    deliveryStatus,
     applyClosedState,
     emitTyping,
     loadInitialThread,
@@ -598,7 +633,9 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
         });
         if (!isMountedRef.current) return;
 
-        setMessages((prev) => mergeMessageList(prev, [{ ...message, localStatus: undefined }]));
+        setMessages((prev) =>
+          mergeMessageList(prev, [{ ...message, localStatus: undefined }])
+        );
       } catch (err) {
         if (!isMountedRef.current) return;
         const { code, message } = extractErrorInfo(err);
@@ -609,7 +646,7 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
           );
           applyClosedState({
             deliveryId,
-            status: deliveryStatus || "DELIVERED",
+            status: deliveryStatusRef.current || "DELIVERED",
             closedAt: new Date().toISOString(),
             reason: message,
           });
@@ -627,7 +664,7 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
         toast.error("Message not sent", message);
       }
     },
-    [canSend, viewerRole, deliveryId, user?.id, applyClosedState, deliveryStatus]
+    [canSend, viewerRole, deliveryId, user?.id, applyClosedState]
   );
 
   const handleSendText = () => {
@@ -639,6 +676,7 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
       typingIdleTimerRef.current = null;
     }
     emitTyping(false);
+    setSendPressed(false);
     setDraft("");
 
     void dispatchMessage({
@@ -969,17 +1007,21 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
               onEndReachedThreshold={0.25}
               ListFooterComponent={
                 isLoadingMore ? (
-                    <View style={styles.loadMoreWrap}>
+                  <View style={styles.loadMoreWrap}>
                     <ActivityIndicator size="small" color="#64748B" />
-                    </View>
+                  </View>
                 ) : undefined
-                }
+              }
             />
           )}
         </View>
 
         {/* Bottom Dock: Composer OR Read-only Closed Bar */}
-        {chatState === "CLOSED" || (!canSend && chatState !== "NOT_OPEN" && !isInitialLoading && !loadError) ? (
+        {chatState === "CLOSED" ||
+        (!canSend &&
+          chatState !== "NOT_OPEN" &&
+          !isInitialLoading &&
+          !loadError) ? (
           <View style={[styles.closedBar, { paddingBottom: bottomPad }]}>
             <View style={styles.closedPill}>
               <Lock size={14} color="#64748B" strokeWidth={2.2} />
@@ -988,7 +1030,10 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
               </Text>
             </View>
           </View>
-        ) : chatState === "OPEN" && canSend && !isInitialLoading && !loadError ? (
+        ) : chatState === "OPEN" &&
+          canSend &&
+          !isInitialLoading &&
+          !loadError ? (
           <View style={[styles.composerDock, { paddingBottom: bottomPad }]}>
             {/* One-tap quick replies */}
             {quickReplies.length > 0 ? (
@@ -1025,21 +1070,37 @@ export function DeliveryChatView({ deliveryId }: DeliveryChatViewProps) {
                 />
               </View>
               <Pressable
+                collapsable={false}
                 onPress={handleSendText}
+                onPressIn={() => setSendPressed(true)}
+                onPressOut={() => setSendPressed(false)}
                 disabled={!canSendNow}
+                hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Send message"
-                style={({ pressed }) => [
+                style={[
                   styles.sendBtn,
                   canSendNow ? styles.sendBtnActive : styles.sendBtnDisabled,
-                  pressed && canSendNow && styles.pressed,
+                  sendPressed && canSendNow && styles.pressed,
                 ]}
               >
-                <Send
-                  size={17}
-                  color={canSendNow ? "#FFFFFF" : "#94A3B8"}
-                  strokeWidth={2.2}
-                />
+                {canSendNow ? (
+                  <Send
+                    key="send-active"
+                    size={17}
+                    color="#FFFFFF"
+                    stroke="#FFFFFF"
+                    strokeWidth={2.2}
+                  />
+                ) : (
+                  <Send
+                    key="send-disabled"
+                    size={17}
+                    color="#64748B"
+                    stroke="#64748B"
+                    strokeWidth={2.2}
+                  />
+                )}
               </Pressable>
             </View>
           </View>
@@ -1307,6 +1368,7 @@ const styles = StyleSheet.create({
     color: "#DC2626",
   },
   composerDock: {
+    flexShrink: 0,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: "#E2E8F0",
     backgroundColor: "#FFFFFF",
@@ -1335,6 +1397,7 @@ const styles = StyleSheet.create({
     color: "#0B0F19",
   },
   inputRow: {
+    width: "100%",
     flexDirection: "row",
     alignItems: "flex-end",
     gap: 8,
@@ -1342,6 +1405,8 @@ const styles = StyleSheet.create({
   },
   inputWrap: {
     flex: 1,
+    flexShrink: 1,
+    minWidth: 0,
     minHeight: 42,
     maxHeight: 112,
     borderRadius: 21,
@@ -1363,18 +1428,21 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 21,
+    borderWidth: 1,
+    flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
   },
   sendBtnActive: {
     backgroundColor: "#059669",
+    borderColor: "#059669",
   },
   sendBtnDisabled: {
     backgroundColor: "#F1F5F9",
-    borderWidth: 1,
     borderColor: "#E2E8F0",
   },
   closedBar: {
+    flexShrink: 0,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: "#E2E8F0",
     backgroundColor: "#F8FAFC",

@@ -49,12 +49,22 @@ export const useChatStore = create<ChatStoreState>((set) => ({
     }),
 
   markDeliveryClosed: (event) =>
-    set((state) => ({
-      closedByDelivery: {
-        ...state.closedByDelivery,
-        [event.deliveryId]: event,
-      },
-    })),
+    set((state) => {
+      const existing = state.closedByDelivery[event.deliveryId];
+      if (
+        existing &&
+        existing.status === event.status &&
+        existing.reason === event.reason
+      ) {
+        return state;
+      }
+      return {
+        closedByDelivery: {
+          ...state.closedByDelivery,
+          [event.deliveryId]: event,
+        },
+      };
+    }),
 
   reset: () =>
     set({

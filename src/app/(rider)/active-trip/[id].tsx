@@ -40,6 +40,7 @@ import {
   type VehicleClass,
   type VehicleFuelType,
 } from "@/store/auth.store";
+import { useActiveTripStore } from "@/store/active-trip.store";
 import { Coordinate, LiveMap } from "@/components/LiveMap";
 import {
   PaystackCheckoutModal,
@@ -428,6 +429,10 @@ export default function ActiveTripScreen() {
   const bikeType: BikeType | null = user?.bike_type ?? null;
   const fuelType: VehicleFuelType | undefined = user?.vehicle_fuel_type;
 
+  const upsertActiveTrip = useActiveTripStore((s) => s.upsertTrip);
+  const updateActiveTripStatus = useActiveTripStore((s) => s.updateTripStatus);
+  const removeActiveTrip = useActiveTripStore((s) => s.removeTrip);
+
   const [hydrating, setHydrating] = useState(true);
   const [stage, setStage] = useState<TripStage>("pickup");
   const [delivery, setDelivery] = useState<DeliveryDetails | null>(null);
@@ -479,8 +484,18 @@ export default function ActiveTripScreen() {
     );
     deliveryRef.current = mapped;
     setDelivery(mapped);
+    upsertActiveTrip({
+      id: mapped.id,
+      trackingCode: mapped.trackingCode ?? null,
+      status: mapped.status,
+      pickupAddress: mapped.pickupAddress ?? null,
+      dropoffAddress: mapped.dropoffAddress ?? null,
+      recipientName: mapped.recipientName ?? null,
+      deliveryFeeNgn: mapped.deliveryFeeNgn,
+      updatedAt: new Date().toISOString(),
+    });
     return mapped;
-  }, [deliveryId, fallbackCity, fallbackVehicle]);
+  }, [deliveryId, fallbackCity, fallbackVehicle, upsertActiveTrip]);
 
   useEffect(() => {
     let mounted = true;
@@ -520,10 +535,12 @@ export default function ActiveTripScreen() {
           setDelivery(details);
 
           if (details.status === "DELIVERED") {
+            removeActiveTrip(details.id);
             router.replace("/(rider)/earnings");
             return;
           }
           if (details.status === "CANCELLED") {
+            removeActiveTrip(details.id);
             toast.warning(
               "Order cancelled",
               "This delivery was cancelled by the sender."
@@ -531,6 +548,18 @@ export default function ActiveTripScreen() {
             router.replace("/(rider)/radar");
             return;
           }
+
+          upsertActiveTrip({
+            id: details.id,
+            trackingCode: details.trackingCode ?? null,
+            status: details.status,
+            pickupAddress: details.pickupAddress ?? null,
+            dropoffAddress: details.dropoffAddress ?? null,
+            recipientName: details.recipientName ?? null,
+            deliveryFeeNgn: details.deliveryFeeNgn,
+            updatedAt: new Date().toISOString(),
+          });
+
           if (
             details.status === "PICKED_UP" ||
             details.status === "IN_TRANSIT"
@@ -556,7 +585,14 @@ export default function ActiveTripScreen() {
     return () => {
       mounted = false;
     };
-  }, [deliveryId, fallbackCity, fallbackVehicle, router]);
+  }, [
+    deliveryId,
+    fallbackCity,
+    fallbackVehicle,
+    router,
+    upsertActiveTrip,
+    removeActiveTrip,
+  ]);
 
   useEffect(() => {
     if (!deliveryId) return;
@@ -576,6 +612,7 @@ export default function ActiveTripScreen() {
       reason?: string | null;
     }) => {
       if (!mounted || payload.deliveryId !== deliveryId) return;
+      removeActiveTrip(deliveryId);
       toast.warning(
         "Delivery cancelled",
         payload.reason
@@ -661,7 +698,7 @@ export default function ActiveTripScreen() {
         socketRef.off("delivery:refund_updated", onRefundUpdated);
       }
     };
-  }, [deliveryId, refreshDeliveryFromDb, router]);
+  }, [deliveryId, refreshDeliveryFromDb, removeActiveTrip, router]);
 
   // Stream rider GPS to local dark map and backend socket (with overlap guard)
   const cityCode = delivery?.cityCode ?? fallbackCity;
@@ -997,6 +1034,21 @@ export default function ActiveTripScreen() {
           );
           deliveryRef.current = mapped;
           setDelivery(mapped);
+          upsertActiveTrip({
+            id: mapped.id,
+            trackingCode: mapped.trackingCode ?? null,
+            status:
+              typeof returned.status === "string" && returned.status.trim()
+                ? mapped.status
+                : "PICKED_UP",
+            pickupAddress: mapped.pickupAddress ?? null,
+            dropoffAddress: mapped.dropoffAddress ?? null,
+            recipientName: mapped.recipientName ?? null,
+            deliveryFeeNgn: mapped.deliveryFeeNgn,
+            updatedAt: new Date().toISOString(),
+          });
+        } else if (deliveryId) {
+          updateActiveTripStatus(deliveryId, "PICKED_UP");
         }
 
         setPin("");
@@ -1020,6 +1072,7 @@ export default function ActiveTripScreen() {
             },
           }
         );
+        if (deliveryId) removeActiveTrip(deliveryId);
         toast.success(
           "Delivery complete",
           "Your earnings have been added to your wallet."
