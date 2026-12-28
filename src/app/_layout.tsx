@@ -92,8 +92,9 @@ export default function RootLayout() {
           headerShown: false,
           contentStyle: { backgroundColor: "#FFFFFF" },
           animation: "fade_from_bottom",
-        }}
-      />
+        }}>
+          <Stack.Screen name="support" options={{ animation: "slide_from_right" }} />
+        </Stack>
       <FeedbackHost />
     </>
   );

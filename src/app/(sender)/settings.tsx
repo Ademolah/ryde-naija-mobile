@@ -1,3 +1,4 @@
+import { buildSupportMailtoUrl, buildSupportMessage, buildWhatsAppUrl } from "@/lib/support";
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -11,7 +12,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useFocusEffect, useRouter, router, type Href } from "expo-router";
 import Constants from "expo-constants";
 import {
   Bell,
@@ -734,14 +735,14 @@ export default function SenderSettingsScreen() {
               <MessageCircle size={18} color="#111827" strokeWidth={1.8} />
             }
             title="WhatsApp support"
-            subtitle="Fastest response for live delivery issues"
+            subtitle="24/7 response for live delivery issues"
             onPress={() =>
               void openExternalUrl(
-                `https://wa.me/${SUPPORT_CONFIG.whatsapp}`,
+                buildWhatsAppUrl(buildSupportMessage({ user: useAuthStore.getState().user, category: "delivery" })),
                 () =>
                   toast.info(
                     "WhatsApp unavailable",
-                    `Message us at ${SUPPORT_CONFIG.phone}.`
+                    `Message us at ${SUPPORT_CONFIG.displayPhone} (24/7).`
                   )
               )
             }
@@ -753,7 +754,7 @@ export default function SenderSettingsScreen() {
             value={SUPPORT_CONFIG.email}
             onPress={() =>
               void openExternalUrl(
-                `mailto:${SUPPORT_CONFIG.email}?subject=Senddly%20Support`,
+                buildSupportMailtoUrl({ user: useAuthStore.getState().user, category: "other" }),
                 () => toast.info("Email support", SUPPORT_CONFIG.email)
               )
             }
@@ -762,10 +763,10 @@ export default function SenderSettingsScreen() {
           <SettingsRow
             icon={<Phone size={18} color="#5E5E5E" strokeWidth={1.8} />}
             title="Call support"
-            value={SUPPORT_CONFIG.phone}
+            value={SUPPORT_CONFIG.displayPhone}
             onPress={() =>
               void openExternalUrl(`tel:${SUPPORT_CONFIG.phone}`, () =>
-                toast.info("Call support", SUPPORT_CONFIG.phone)
+                toast.info("Call support", SUPPORT_CONFIG.displayPhone)
               )
             }
           />
@@ -773,11 +774,8 @@ export default function SenderSettingsScreen() {
           <SettingsRow
             icon={<LifeBuoy size={18} color="#5E5E5E" strokeWidth={1.8} />}
             title="Help center"
-            onPress={() =>
-              void openExternalUrl(SUPPORT_CONFIG.helpUrl, () =>
-                toast.info("Help center", SUPPORT_CONFIG.helpUrl)
-              )
-            }
+            subtitle="FAQs, issue helper & 24/7 contact"
+            onPress={() => router.push("/support" as Href)}
           />
           <SettingsDivider />
           <SettingsRow

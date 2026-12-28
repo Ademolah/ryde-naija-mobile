@@ -11,9 +11,12 @@ import {
 import { ChevronRight } from "lucide-react-native";
 
 export const SUPPORT_CONFIG = {
-  whatsapp: "2348000000000",
-  email: "support@senddly.com",
-  phone: "+2348000000000",
+  whatsapp: (process.env.EXPO_PUBLIC_SUPPORT_WHATSAPP || "2347087937649").replace(/\D/g, ""),
+  email: process.env.EXPO_PUBLIC_SUPPORT_EMAIL || "support@senddly.com",
+  phone: process.env.EXPO_PUBLIC_SUPPORT_PHONE || "+2347087937649",
+  displayPhone: "+234 708 793 7649",
+  hoursLabel: "24/7 support",
+  responseTimeLabel: "Available 24 hours · Fastest on WhatsApp",
   helpUrl: "https://senddly.com/help",
   termsUrl: "https://senddly.com/terms",
   privacyUrl: "https://senddly.com/privacy",
