@@ -15,6 +15,7 @@ import {
   Navigation,
   Share2,
   ShieldCheck,
+  Star,
 } from "lucide-react-native";
 import { api } from "@/lib/api";
 import { formatCourierVehicleSummary } from "@/lib/auth-routing";
@@ -23,6 +24,7 @@ import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
 import type { BikeType, VehicleClass } from "@/store/auth.store";
 import { LiveMap, type Coordinate } from "@/components/LiveMap";
+import { RateRiderModal } from "@/components/RateRiderModal";
 import { SenderPaymentPinCard } from "@/components/SenderPaymentPinCard";
 import { ChatActionButton } from "@/components/chat/ChatActionButton";
 import { useDeliveryPaymentSocket } from "@/hooks/useDeliveryPaymentSocket";
@@ -82,6 +84,12 @@ const CANCEL_REASONS = [
 
 function firstParam(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
+}
+
+function parseOptionalNumber(value: string | undefined): number | null {
+  if (!value || value.trim() === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
 }
 
 function parseAmount(value: unknown, fallback = 0): number {
@@ -203,6 +211,19 @@ function estimateEtaMinutes(distanceKm: number, isBicycle: boolean): number {
   return Math.max(2, Math.round((distanceKm / speedKmh) * 60));
 }
 
+function formatRatingBadge(
+  rating: number | null,
+  ratingCount: number | null
+): string | null {
+  if (ratingCount === 0) return "New";
+  if (typeof rating === "number" && Number.isFinite(rating) && rating > 0) {
+    return typeof ratingCount === "number" && ratingCount > 0
+      ? `${rating.toFixed(1)} (${ratingCount})`
+      : rating.toFixed(1);
+  }
+  return null;
+}
+
 export default function LiveTrackingScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -211,6 +232,11 @@ export default function LiveTrackingScreen() {
     trackingCode?: string | string[];
     pickupPin?: string | string[];
     riderName?: string | string[];
+    riderRating?: string | string[];
+    riderRatingCount?: string | string[];
+    initialRiderLat?: string | string[];
+    initialRiderLng?: string | string[];
+    initialRiderHeading?: string | string[];
     vehicleClass?: string | string[];
     bikeType?: string | string[];
     plateNumber?: string | string[];
@@ -221,12 +247,24 @@ export default function LiveTrackingScreen() {
   const trackingParam = firstParam(rawParams.trackingCode);
   const pinParam = firstParam(rawParams.pickupPin);
   const riderNameParam = firstParam(rawParams.riderName);
+  const riderRatingParam = parseOptionalNumber(firstParam(rawParams.riderRating));
+  const riderRatingCountParam = parseOptionalNumber(
+    firstParam(rawParams.riderRatingCount)
+  );
+  const initialCoordParam = toCoord(
+    firstParam(rawParams.initialRiderLat),
+    firstParam(rawParams.initialRiderLng)
+  );
+  const initialHeadingParam = parseOptionalNumber(
+    firstParam(rawParams.initialRiderHeading)
+  );
   const rawVehicleClass = firstParam(rawParams.vehicleClass);
   const rawBikeType = firstParam(rawParams.bikeType);
   const plateParam = firstParam(rawParams.plateNumber);
   const fleetTagParam = firstParam(rawParams.fleetTag);
 
   const mountedRef = useRef(true);
+  const hasAutoPromptedRatingRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -249,6 +287,15 @@ export default function LiveTrackingScreen() {
   const [deliveryFeeNgn, setDeliveryFeeNgn] = useState(0);
   const [paymentLoaded, setPaymentLoaded] = useState(false);
 
+  const [riderName, setRiderName] = useState<string | undefined>(riderNameParam);
+  const [riderRating, setRiderRating] = useState<number | null>(riderRatingParam);
+  const [riderRatingCount, setRiderRatingCount] = useState<number | null>(
+    riderRatingCountParam
+  );
+  const [canRate, setCanRate] = useState(false);
+  const [submittedStars, setSubmittedStars] = useState<number | null>(null);
+  const [rateModalOpen, setRateModalOpen] = useState(false);
+
   const [vehicleInfo, setVehicleInfo] = useState<AssignedVehicleInfo>(() => ({
     vehicleClass:
       rawVehicleClass && VALID_VEHICLE_CLASSES.has(rawVehicleClass as VehicleClass)
@@ -264,10 +311,64 @@ export default function LiveTrackingScreen() {
 
   const [pickup, setPickup] = useState<Coordinate | undefined>(undefined);
   const [dropoff, setDropoff] = useState<Coordinate | undefined>(undefined);
-  const [riderLocation, setRiderLocation] = useState<Coordinate | null>(null);
-  const [heading, setHeading] = useState<number | undefined>(undefined);
+  const [riderLocation, setRiderLocation] = useState<Coordinate | null>(
+    initialCoordParam ?? null
+  );
+  const [heading, setHeading] = useState<number | undefined>(
+    initialHeadingParam ?? undefined
+  );
   const [cancelling, setCancelling] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(210);
+
+  const fetchRatingState = useCallback(
+    async (opts?: { autoOpenIfEligible?: boolean }) => {
+      if (!deliveryId) return;
+      try {
+        const res = await api.get(`/dispatch/deliveries/${deliveryId}/rating`);
+        if (!mountedRef.current) return;
+        const data = res?.data?.data as {
+          canRate?: boolean;
+          rating?: { stars?: number } | null;
+          rider?: {
+            fullName?: string;
+            rating?: number;
+            ratingCount?: number;
+          } | null;
+        } | null;
+
+        if (!data) return;
+
+        if (data.rider) {
+          if (data.rider.fullName) setRiderName(data.rider.fullName);
+          if (typeof data.rider.rating === "number") {
+            setRiderRating(data.rider.rating);
+          }
+          if (typeof data.rider.ratingCount === "number") {
+            setRiderRatingCount(data.rider.ratingCount);
+          }
+        }
+
+        const existingStars =
+          typeof data.rating?.stars === "number" ? data.rating.stars : null;
+        setSubmittedStars(existingStars);
+
+        const eligible = Boolean(data.canRate && !existingStars);
+        setCanRate(eligible);
+
+        if (
+          eligible &&
+          opts?.autoOpenIfEligible &&
+          !hasAutoPromptedRatingRef.current
+        ) {
+          hasAutoPromptedRatingRef.current = true;
+          setRateModalOpen(true);
+        }
+      } catch {
+        // Keep tracking functional even if rating metadata request fails
+      }
+    },
+    [deliveryId]
+  );
 
   const loadDelivery = useCallback(async () => {
     if (!deliveryId) return;
@@ -298,6 +399,9 @@ export default function LiveTrackingScreen() {
       }
       statusRef.current = nextStatus;
       setStatus(nextStatus);
+      void fetchRatingState({
+        autoOpenIfEligible: nextStatus === "DELIVERED",
+      });
     }
     if (row.tracking_code) setTrackingCode(String(row.tracking_code));
     if (row.pickup_pin) setPickupPin(String(row.pickup_pin));
@@ -351,7 +455,7 @@ export default function LiveTrackingScreen() {
       nextIsPaid && row.dropoff_pin ? String(row.dropoff_pin) : null
     );
     setPaymentLoaded(true);
-  }, [deliveryId, trackingParam, router]);
+  }, [deliveryId, trackingParam, router, fetchRatingState]);
 
   useEffect(() => {
     void loadDelivery();
@@ -426,12 +530,41 @@ export default function LiveTrackingScreen() {
 
     const onAssigned = (payload: {
       deliveryId: string;
+      riderName?: string;
+      riderRating?: number;
+      riderRatingCount?: number;
       vehicleClass?: VehicleClass;
       bikeType?: BikeType | null;
       plateNumber?: string | null;
       fleetTag?: string | null;
+      initialRiderLocation?: {
+        lat: number;
+        lng: number;
+        heading?: number;
+      } | null;
     }) => {
       if (!active || payload.deliveryId !== deliveryId) return;
+      if (payload.riderName) setRiderName(payload.riderName);
+      if (typeof payload.riderRating === "number") {
+        setRiderRating(payload.riderRating);
+      }
+      if (typeof payload.riderRatingCount === "number") {
+        setRiderRatingCount(payload.riderRatingCount);
+      }
+      if (payload.initialRiderLocation) {
+        const seedCoord = toCoord(
+          payload.initialRiderLocation.lat,
+          payload.initialRiderLocation.lng
+        );
+        if (seedCoord) {
+          setRiderLocation((prev) => prev ?? seedCoord);
+        }
+        if (typeof payload.initialRiderLocation.heading === "number") {
+          setHeading((prev) =>
+            prev !== undefined ? prev : payload.initialRiderLocation?.heading
+          );
+        }
+      }
       setVehicleInfo((prev) => ({
         vehicleClass: payload.vehicleClass ?? prev.vehicleClass,
         bikeType:
@@ -471,6 +604,7 @@ export default function LiveTrackingScreen() {
         const label = STATUS_LABELS[payload.status];
         if (payload.status === "DELIVERED") {
           toast.success("Package delivered", "Your order arrived safely.");
+          void fetchRatingState({ autoOpenIfEligible: true });
         } else if (payload.status === "CANCELLED") {
           toast.warning("Delivery cancelled", "This order is now closed.");
         } else if (label) {
@@ -505,7 +639,7 @@ export default function LiveTrackingScreen() {
         socketRef.off("delivery:status_changed", onStatusChanged);
       }
     };
-  }, [deliveryId, loadDelivery]);
+  }, [deliveryId, loadDelivery, fetchRatingState]);
 
   const isPaid = useMemo(() => {
     if (paymentStatus === "PAID") return true;
@@ -526,6 +660,7 @@ export default function LiveTrackingScreen() {
     fleetTag: vehicleInfo.fleetTag,
   });
 
+  const ratingBadge = formatRatingBadge(riderRating, riderRatingCount);
   const isHeadingToPickup =
     status === "ASSIGNED" || status === "RIDER_AT_PICKUP";
   const target = isHeadingToPickup ? pickup : dropoff;
@@ -673,13 +808,32 @@ export default function LiveTrackingScreen() {
               {STATUS_LABELS[status] ?? "In progress"}
             </Text>
 
-            {riderNameParam || vehicleSummary ? (
-              <Text
-                numberOfLines={1}
-                className="font-sans text-xs text-slate-secondary mt-1"
-              >
-                {[riderNameParam, vehicleSummary].filter(Boolean).join(" · ")}
-              </Text>
+            {riderName || vehicleSummary || ratingBadge ? (
+              <View className="flex-row items-center flex-wrap gap-x-1.5 mt-1">
+                {riderName ? (
+                  <Text className="font-medium text-xs text-obsidian">
+                    {riderName}
+                  </Text>
+                ) : null}
+                {ratingBadge ? (
+                  <View className="flex-row items-center gap-0.5">
+                    {riderRatingCount !== 0 ? (
+                      <Star size={11} color="#0B0F19" fill="#0B0F19" />
+                    ) : null}
+                    <Text className="font-semibold text-xs text-slate-secondary">
+                      {ratingBadge}
+                    </Text>
+                  </View>
+                ) : null}
+                {vehicleSummary ? (
+                  <Text
+                    numberOfLines={1}
+                    className="font-sans text-xs text-slate-secondary"
+                  >
+                    · {vehicleSummary}
+                  </Text>
+                ) : null}
+              </View>
             ) : null}
           </View>
 
@@ -692,6 +846,12 @@ export default function LiveTrackingScreen() {
             />
           ) : null}
         </View>
+
+        {isHeadingToPickup && !riderLocation ? (
+          <Text className="font-sans text-xs text-slate-secondary mt-2">
+            Connecting to your rider&apos;s live GPS location...
+          </Text>
+        ) : null}
 
         {pickupPin && isHeadingToPickup ? (
           <View className="mt-4 pt-4 border-t border-surface-border flex-row items-center justify-between">
@@ -730,6 +890,20 @@ export default function LiveTrackingScreen() {
           </View>
         ) : null}
 
+        {status === "DELIVERED" && submittedStars !== null ? (
+          <View className="mt-4 py-3 px-3.5 rounded-xl bg-surface-subtle border border-surface-border flex-row items-center justify-between">
+            <Text className="font-medium text-xs text-slate-secondary">
+              Your delivery rating
+            </Text>
+            <View className="flex-row items-center gap-1">
+              <Star size={13} color="#0B0F19" fill="#0B0F19" />
+              <Text className="font-bold text-xs text-obsidian">
+                {submittedStars} / 5
+              </Text>
+            </View>
+          </View>
+        ) : null}
+
         {isHeadingToPickup ? (
           <Pressable
             disabled={cancelling}
@@ -742,17 +916,49 @@ export default function LiveTrackingScreen() {
           </Pressable>
         ) : null}
 
+        {status === "DELIVERED" && canRate ? (
+          <Pressable
+            onPress={() => setRateModalOpen(true)}
+            className="mt-4 h-11 rounded-xl bg-emerald-brand items-center justify-center"
+          >
+            <Text className="font-semibold text-sm text-surface">
+              Rate your rider
+            </Text>
+          </Pressable>
+        ) : null}
+
         {isTerminal ? (
           <Pressable
             onPress={() => router.replace("/(sender)/home")}
-            className="mt-4 h-11 rounded-xl bg-obsidian items-center justify-center"
+            className={`${status === "DELIVERED" && canRate ? "mt-2.5 border border-surface-border bg-surface-subtle" : "mt-4 bg-obsidian"} h-11 rounded-xl items-center justify-center`}
           >
-            <Text className="font-semibold text-sm text-surface">
+            <Text
+              className={`font-semibold text-sm ${status === "DELIVERED" && canRate ? "text-obsidian" : "text-surface"}`}
+            >
               Back to home
             </Text>
           </Pressable>
         ) : null}
       </View>
+
+      {deliveryId ? (
+        <RateRiderModal
+          visible={rateModalOpen}
+          deliveryId={deliveryId}
+          trackingCode={trackingCode}
+          riderName={riderName}
+          currentRating={riderRating}
+          currentRatingCount={riderRatingCount}
+          onClose={() => setRateModalOpen(false)}
+          onSubmitted={(result) => {
+            setRateModalOpen(false);
+            setCanRate(false);
+            setSubmittedStars(result.stars);
+            setRiderRating(result.riderRating);
+            setRiderRatingCount(result.riderRatingCount);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

@@ -523,6 +523,7 @@ export default function RiderRadarScreen() {
 
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
+  const navigatedDeliveryIdsRef = useRef<Set<string>>(new Set());
 
   // Enforce NIN + vehicle onboarding before accessing dispatch radar
   useEffect(() => {
@@ -577,6 +578,8 @@ export default function RiderRadarScreen() {
         prev.filter((r) => r.deliveryId !== payload.deliveryId)
       );
       setExpandedId((prev) => (prev === payload.deliveryId ? null : prev));
+      if (navigatedDeliveryIdsRef.current.has(payload.deliveryId)) return;
+      navigatedDeliveryIdsRef.current.add(payload.deliveryId);
       toast.success("Offer accepted", "Head to the pickup address to begin.");
       router.push({
         pathname: "/(rider)/active-trip/[id]",
@@ -609,6 +612,34 @@ export default function RiderRadarScreen() {
       );
     };
 
+    const onClosed = (payload: {
+      deliveryId: string;
+      trackingCode?: string;
+      reason?: "ASSIGNED_TO_OTHER" | "BID_REJECTED" | "CANCELLED";
+    }) => {
+      if (!mounted) return;
+      cancelOfferBuzz();
+      setIsSliding(false);
+      setRequests((prev) =>
+        prev.filter((r) => r.deliveryId !== payload.deliveryId)
+      );
+      setPendingBids((prev) => {
+        if (!prev[payload.deliveryId]) return prev;
+        const next = { ...prev };
+        delete next[payload.deliveryId];
+        return next;
+      });
+      setExpandedId((prev) => (prev === payload.deliveryId ? null : prev));
+      if (payload.reason !== "CANCELLED") {
+        toast.info(
+          "Order no longer available",
+          payload.trackingCode
+            ? `Order ${payload.trackingCode} was accepted by another rider.`
+            : "Another rider accepted that delivery."
+        );
+      }
+    };
+
     const syncSocket = async () => {
       const socket = await getSocket();
       if (!mounted) return;
@@ -627,6 +658,9 @@ export default function RiderRadarScreen() {
 
       socket.off("delivery:cancelled", onCancelled);
       socket.on("delivery:cancelled", onCancelled);
+
+      socket.off("delivery:closed", onClosed);
+      socket.on("delivery:closed", onClosed);
 
       if (isApproved && isOnline) {
         const { status } = await Location.requestForegroundPermissionsAsync();
@@ -668,6 +702,7 @@ export default function RiderRadarScreen() {
         socketRef.off("delivery:new_request", onNewRequest);
         socketRef.off("delivery:assigned", onAssigned);
         socketRef.off("delivery:cancelled", onCancelled);
+        socketRef.off("delivery:closed", onClosed);
       }
       if (locationTimer) {
         clearInterval(locationTimer);
@@ -719,6 +754,52 @@ export default function RiderRadarScreen() {
       cancelOfferBuzz();
     }
     setIsOnline(next);
+  };
+
+  const handleAcceptInitialOffer = async (req: DeliveryRequest) => {
+    setBiddingId(req.deliveryId);
+    try {
+      await api.post(`/dispatch/deliveries/${req.deliveryId}/accept`);
+      cancelOfferBuzz();
+      setIsSliding(false);
+      setExpandedId(null);
+      setPendingBids((prev) => {
+        if (!prev[req.deliveryId]) return prev;
+        const next = { ...prev };
+        delete next[req.deliveryId];
+        return next;
+      });
+      setRequests((prev) =>
+        prev.filter((r) => r.deliveryId !== req.deliveryId)
+      );
+      if (!navigatedDeliveryIdsRef.current.has(req.deliveryId)) {
+        navigatedDeliveryIdsRef.current.add(req.deliveryId);
+        toast.success("Offer accepted", "Head to the pickup address to begin.");
+        router.push({
+          pathname: "/(rider)/active-trip/[id]",
+          params: { id: req.deliveryId },
+        });
+      }
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 409) {
+        setRequests((prev) =>
+          prev.filter((r) => r.deliveryId !== req.deliveryId)
+        );
+        setPendingBids((prev) => {
+          const next = { ...prev };
+          delete next[req.deliveryId];
+          return next;
+        });
+        setExpandedId((prev) => (prev === req.deliveryId ? null : prev));
+      }
+      toast.error(
+        "Order unavailable",
+        extractErrorMessage(err, "This delivery could not be accepted.")
+      );
+    } finally {
+      setBiddingId(null);
+    }
   };
 
   const handleSubmitBid = async (
@@ -773,6 +854,22 @@ export default function RiderRadarScreen() {
         `${formatNaira(roundedOffer)} sent · waiting for sender.`
       );
     } catch (err: unknown) {
+      const res = (
+        err as {
+          response?: {
+            status?: number;
+            data?: { code?: string; error?: { code?: string } };
+          };
+        }
+      )?.response;
+      const status = res?.status;
+      const code = res?.data?.code || res?.data?.error?.code;
+      if (status === 409 && (code === "BIDDING_CLOSED" || code === "ALREADY_ASSIGNED")) {
+        setRequests((prev) =>
+          prev.filter((r) => r.deliveryId !== req.deliveryId)
+        );
+        setExpandedId((prev) => (prev === req.deliveryId ? null : prev));
+      }
       toast.error(
         "Offer unavailable",
         extractErrorMessage(err, "Could not send offer.")
@@ -1106,11 +1203,7 @@ export default function RiderRadarScreen() {
                             }));
                             setExpandedId(req.deliveryId);
                           } else {
-                            void handleSubmitBid(
-                              req,
-                              req.senderOfferFee,
-                              defaultEta
-                            );
+                            void handleAcceptInitialOffer(req);
                           }
                         }}
                         className="h-11 rounded-xl"
@@ -1183,7 +1276,9 @@ export default function RiderRadarScreen() {
                           loading={biddingId === req.deliveryId}
                           disabled={biddingId === req.deliveryId}
                           onPress={() =>
-                            void handleSubmitBid(req, draftOffer, defaultEta)
+                            draftDelta === 0
+                              ? void handleAcceptInitialOffer(req)
+                              : void handleSubmitBid(req, draftOffer, defaultEta)
                           }
                           className="h-12 rounded-xl"
                         />
@@ -1196,13 +1291,7 @@ export default function RiderRadarScreen() {
                           label={`Accept ${formatNaira(req.senderOfferFee)}`}
                           loading={biddingId === req.deliveryId}
                           disabled={biddingId === req.deliveryId}
-                          onPress={() =>
-                            void handleSubmitBid(
-                              req,
-                              req.senderOfferFee,
-                              defaultEta
-                            )
-                          }
+                          onPress={() => void handleAcceptInitialOffer(req)}
                           className="h-12 rounded-xl"
                         />
                       </View>

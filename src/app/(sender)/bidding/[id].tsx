@@ -27,12 +27,15 @@ interface IncomingBidPayload {
   riderId: string;
   riderName: string;
   riderRating: number;
+  riderRatingCount?: number;
   offeredFee: number;
   etaMinutes: number;
   expiresAt: string;
   ttlMs?: number;
   serverTime?: string;
+  createdAt?: string;
   senderOfferFee?: number;
+  isInitialOfferMatch?: boolean;
   vehicleClass?: VehicleClass;
   bikeType?: BikeType | null;
   vehicleFuelType?: string | null;
@@ -44,6 +47,30 @@ interface IncomingBidPayload {
 interface ActiveBid extends IncomingBidPayload {
   expiresAtMs: number;
   totalMs: number;
+  createdAtMs: number;
+  receivedAtMs?: number;
+}
+
+interface DeliveryAssignedPayload {
+  deliveryId: string;
+  riderId: string;
+  agreedDeliveryFee: number;
+  pickupPin?: string;
+  riderName?: string;
+  riderRating?: number;
+  riderRatingCount?: number;
+  vehicleClass?: VehicleClass;
+  bikeType?: BikeType | null;
+  plateNumber?: string | null;
+  fleetTag?: string | null;
+  vehicleMakeModel?: string | null;
+  acceptedVia?: "BID" | "DIRECT_ACCEPT";
+  initialRiderLocation?: {
+    lat: number;
+    lng: number;
+    heading?: number;
+    updatedAt?: string;
+  } | null;
 }
 
 interface DeliverySummary {
@@ -57,7 +84,61 @@ interface DeliverySummary {
   deliveryMode?: string;
 }
 
-const FALLBACK_BID_TTL_MS = 15_000;
+const FALLBACK_BID_TTL_MS = 90_000;
+
+function normalizeBid(payload: IncomingBidPayload): ActiveBid {
+  const now = Date.now();
+  const serverNowMs = payload.serverTime ? Date.parse(payload.serverTime) : NaN;
+  const skewMs = Number.isFinite(serverNowMs) ? serverNowMs - now : 0;
+  const rawExpiryMs = Date.parse(payload.expiresAt);
+  const expiresAtMs = Number.isFinite(rawExpiryMs)
+    ? rawExpiryMs - skewMs
+    : now + (payload.ttlMs ?? FALLBACK_BID_TTL_MS);
+  const totalMs =
+    payload.ttlMs && payload.ttlMs > 0
+      ? payload.ttlMs
+      : Math.max(1000, expiresAtMs - now);
+  const rawCreatedMs = payload.createdAt ? Date.parse(payload.createdAt) : NaN;
+  const createdAtMs = Number.isFinite(rawCreatedMs)
+    ? rawCreatedMs - skewMs
+    : now;
+  const riderRatingCount =
+    typeof payload.riderRatingCount === "number" &&
+    Number.isFinite(payload.riderRatingCount)
+      ? payload.riderRatingCount
+      : undefined;
+
+  return {
+    ...payload,
+    offeredFee: Number(payload.offeredFee),
+    riderRating: Number(payload.riderRating ?? 5),
+    riderRatingCount,
+    expiresAtMs,
+    totalMs,
+    createdAtMs,
+  };
+}
+
+function sortBids(list: ActiveBid[]): ActiveBid[] {
+  return [...list].sort((a, b) => {
+    if (a.offeredFee !== b.offeredFee) return a.offeredFee - b.offeredFee;
+    const aCount = a.riderRatingCount ?? 0;
+    const bCount = b.riderRatingCount ?? 0;
+    const aScore = aCount > 0 ? a.riderRating : 0;
+    const bScore = bCount > 0 ? b.riderRating : 0;
+    if (aScore !== bScore) return bScore - aScore;
+    if (aCount !== bCount) return bCount - aCount;
+    return a.createdAtMs - b.createdAtMs;
+  });
+}
+
+function formatBidRating(rating: number, ratingCount?: number): string {
+  if (ratingCount === 0) return "New";
+  if (typeof ratingCount === "number" && ratingCount > 0) {
+    return `${rating.toFixed(1)} (${ratingCount})`;
+  }
+  return rating.toFixed(1);
+}
 
 const ACTIVE_TRACKING_STATUSES = [
   "ASSIGNED",
@@ -438,6 +519,8 @@ export default function BiddingScreen() {
 
     const status = String(data.status ?? "FAIRBAND_OPEN");
     if (ACTIVE_TRACKING_STATUSES.includes(status)) {
+      if (navigatedToTrackRef.current) return;
+      navigatedToTrackRef.current = true;
       router.replace({
         pathname: "/(sender)/track/[id]",
         params: {
@@ -488,11 +571,13 @@ export default function BiddingScreen() {
     });
   }, [deliveryId, trackingParam, router]);
 
+  const navigatedToTrackRef = useRef(false);
+
   useEffect(() => {
     void loadDelivery();
   }, [loadDelivery]);
 
-  // Listen for live incoming rider offers + reconnect sync
+  // Listen for live incoming rider offers, direct accepts & reconnect sync
   useEffect(() => {
     if (!deliveryId) return;
     let active = true;
@@ -508,20 +593,11 @@ export default function BiddingScreen() {
     const onBidReceived = (payload: IncomingBidPayload) => {
       if (!active || payload.deliveryId !== deliveryId) return;
 
-      const serverNowMs = payload.serverTime
-        ? Date.parse(payload.serverTime)
-        : NaN;
-      const skewMs = Number.isFinite(serverNowMs)
-        ? serverNowMs - Date.now()
-        : 0;
-      const rawExpiryMs = Date.parse(payload.expiresAt);
-      const expiresAtMs = Number.isFinite(rawExpiryMs)
-        ? rawExpiryMs - skewMs
-        : Date.now() + (payload.ttlMs ?? FALLBACK_BID_TTL_MS);
-      const totalMs =
-        payload.ttlMs && payload.ttlMs > 0
-          ? payload.ttlMs
-          : Math.max(1000, expiresAtMs - Date.now());
+      const enriched: ActiveBid = {
+        ...normalizeBid(payload),
+        receivedAtMs: Date.now(),
+      };
+      if (enriched.expiresAtMs <= Date.now()) return;
 
       if (payload.senderOfferFee !== undefined) {
         setDelivery((prev) => ({
@@ -530,19 +606,70 @@ export default function BiddingScreen() {
         }));
       }
 
-      const enriched: ActiveBid = {
-        ...payload,
-        offeredFee: Number(payload.offeredFee),
-        riderRating: Number(payload.riderRating ?? 5),
-        expiresAtMs,
-        totalMs,
-      };
-
       setHadExpiredBid(false);
-      setBids((prev) => [
-        enriched,
-        ...prev.filter((b) => b.bidId !== payload.bidId),
-      ]);
+      setBids((prev) =>
+        sortBids([
+          enriched,
+          ...prev.filter(
+            (b) => b.bidId !== payload.bidId && b.riderId !== payload.riderId
+          ),
+        ])
+      );
+    };
+
+    const onAssigned = (payload: DeliveryAssignedPayload) => {
+      if (!active || payload.deliveryId !== deliveryId) return;
+      if (navigatedToTrackRef.current) return;
+      navigatedToTrackRef.current = true;
+
+      if (payload.acceptedVia === "DIRECT_ACCEPT") {
+        toast.success(
+          "Rider accepted your offer",
+          `${payload.riderName ?? "A rider"} is heading to pickup.`
+        );
+      } else {
+        toast.success("Rider assigned", "Your rider is on the way to pickup.");
+      }
+
+      router.replace({
+        pathname: "/(sender)/track/[id]",
+        params: {
+          id: deliveryId,
+          trackingCode: trackingParam ?? delivery?.trackingCode ?? "",
+          ...(payload.pickupPin ? { pickupPin: payload.pickupPin } : {}),
+          ...(payload.riderName ? { riderName: payload.riderName } : {}),
+          ...(typeof payload.riderRating === "number" &&
+          Number.isFinite(payload.riderRating)
+            ? { riderRating: String(payload.riderRating) }
+            : {}),
+          ...(typeof payload.riderRatingCount === "number" &&
+          Number.isFinite(payload.riderRatingCount)
+            ? { riderRatingCount: String(payload.riderRatingCount) }
+            : {}),
+          ...(payload.vehicleClass
+            ? { vehicleClass: payload.vehicleClass }
+            : {}),
+          ...(payload.bikeType ? { bikeType: payload.bikeType } : {}),
+          ...(payload.plateNumber ? { plateNumber: payload.plateNumber } : {}),
+          ...(payload.fleetTag ? { fleetTag: payload.fleetTag } : {}),
+          ...(payload.initialRiderLocation &&
+          Number.isFinite(payload.initialRiderLocation.lat) &&
+          Number.isFinite(payload.initialRiderLocation.lng)
+            ? {
+                initialRiderLat: String(payload.initialRiderLocation.lat),
+                initialRiderLng: String(payload.initialRiderLocation.lng),
+                ...(typeof payload.initialRiderLocation.heading === "number" &&
+                Number.isFinite(payload.initialRiderLocation.heading)
+                  ? {
+                      initialRiderHeading: String(
+                        payload.initialRiderLocation.heading
+                      ),
+                    }
+                  : {}),
+              }
+            : {}),
+        },
+      });
     };
 
     const onStatusChanged = (payload: {
@@ -551,6 +678,8 @@ export default function BiddingScreen() {
     }) => {
       if (!active || payload.deliveryId !== deliveryId) return;
       if (ACTIVE_TRACKING_STATUSES.includes(payload.status)) {
+        if (navigatedToTrackRef.current) return;
+        navigatedToTrackRef.current = true;
         router.replace({
           pathname: "/(sender)/track/[id]",
           params: {
@@ -582,6 +711,8 @@ export default function BiddingScreen() {
       socket.on("connect", joinRoom);
       socket.off("delivery:bid:received", onBidReceived);
       socket.on("delivery:bid:received", onBidReceived);
+      socket.off("delivery:assigned", onAssigned);
+      socket.on("delivery:assigned", onAssigned);
       socket.off("delivery:status_changed", onStatusChanged);
       socket.on("delivery:status_changed", onStatusChanged);
       socket.off("delivery:cancelled", onCancelled);
@@ -594,6 +725,7 @@ export default function BiddingScreen() {
       if (socketRef) {
         socketRef.off("connect", joinRoom);
         socketRef.off("delivery:bid:received", onBidReceived);
+        socketRef.off("delivery:assigned", onAssigned);
         socketRef.off("delivery:status_changed", onStatusChanged);
         socketRef.off("delivery:cancelled", onCancelled);
       }
@@ -621,6 +753,8 @@ export default function BiddingScreen() {
         }
       );
       const accepted = res.data.data;
+      if (navigatedToTrackRef.current) return;
+      navigatedToTrackRef.current = true;
       toast.success("Rider assigned", "Your rider is on the way to pickup.");
       router.replace({
         pathname: "/(sender)/track/[id]",
@@ -630,6 +764,14 @@ export default function BiddingScreen() {
             trackingParam ?? delivery?.trackingCode ?? accepted?.tracking_code,
           pickupPin: accepted?.pickup_pin,
           ...(acceptedBid?.riderName ? { riderName: acceptedBid.riderName } : {}),
+          ...(typeof acceptedBid?.riderRating === "number" &&
+          Number.isFinite(acceptedBid.riderRating)
+            ? { riderRating: String(acceptedBid.riderRating) }
+            : {}),
+          ...(typeof acceptedBid?.riderRatingCount === "number" &&
+          Number.isFinite(acceptedBid.riderRatingCount)
+            ? { riderRatingCount: String(acceptedBid.riderRatingCount) }
+            : {}),
           ...(acceptedBid?.vehicleClass
             ? { vehicleClass: acceptedBid.vehicleClass }
             : {}),
@@ -641,6 +783,34 @@ export default function BiddingScreen() {
         },
       });
     } catch (err: unknown) {
+      if (navigatedToTrackRef.current) return;
+      const errRes = (
+        err as {
+          response?: {
+            status?: number;
+            data?: { code?: string; error?: { code?: string } };
+          };
+        }
+      )?.response;
+      const status = errRes?.status;
+      const code = errRes?.data?.code || errRes?.data?.error?.code;
+
+      if (
+        status === 410 ||
+        code === "BID_EXPIRED" ||
+        code === "BID_UNAVAILABLE"
+      ) {
+        setHadExpiredBid(true);
+        setBids((prev) => prev.filter((b) => b.bidId !== bidId));
+      } else if (status === 409 && code === "ALREADY_ASSIGNED") {
+        toast.info(
+          "Rider already assigned",
+          "Opening live tracking for your delivery."
+        );
+        void loadDelivery();
+        return;
+      }
+
       toast.error(
         "Offer unavailable",
         extractErrorMessage(err, "Could not accept this offer.")
