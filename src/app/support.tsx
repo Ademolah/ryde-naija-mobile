@@ -556,65 +556,49 @@ export default function SupportScreen() {
           {/* Direct Contact & Legal */}
           <Text style={styles.sectionLabel}>DIRECT & POLICIES</Text>
           <View style={styles.cardNoPad}>
-            <Pressable
+            <SupportLinkRow
+              title="Support phone"
+              subtitle={`${SUPPORT_CONFIG.displayPhone} · 24/7`}
+              icon="chevron"
               onPress={openCall}
-              style={({ pressed }) => [styles.linkRow, pressed && styles.rowPressed]}
-            >
-              <View style={styles.linkRowLeft}>
-                <Text style={styles.linkRowTitle}>Support phone</Text>
-                <Text style={styles.linkRowSub}>
-                  {SUPPORT_CONFIG.displayPhone} · 24/7
-                </Text>
-              </View>
-              <ChevronRight size={17} color="#9CA3AF" strokeWidth={2} />
-            </Pressable>
+            />
             <View style={styles.rowDivider} />
-            <Pressable
+            <SupportLinkRow
+              title="Support email"
+              subtitle={SUPPORT_CONFIG.email}
+              icon="chevron"
               onPress={() => openEmail()}
-              style={({ pressed }) => [styles.linkRow, pressed && styles.rowPressed]}
-            >
-              <View style={styles.linkRowLeft}>
-                <Text style={styles.linkRowTitle}>Support email</Text>
-                <Text style={styles.linkRowSub}>{SUPPORT_CONFIG.email}</Text>
-              </View>
-              <ChevronRight size={17} color="#9CA3AF" strokeWidth={2} />
-            </Pressable>
+            />
             <View style={styles.rowDivider} />
-            <Pressable
+            <SupportLinkRow
+              title="Terms of Service"
+              icon="external"
               onPress={() =>
                 void openExternalUrl(SUPPORT_CONFIG.termsUrl, () =>
                   toast.info("Terms of Service", SUPPORT_CONFIG.termsUrl)
                 )
               }
-              style={({ pressed }) => [styles.linkRow, pressed && styles.rowPressed]}
-            >
-              <Text style={styles.linkRowTitle}>Terms of Service</Text>
-              <ExternalLink size={16} color="#9CA3AF" strokeWidth={1.9} />
-            </Pressable>
+            />
             <View style={styles.rowDivider} />
-            <Pressable
+            <SupportLinkRow
+              title="Privacy Policy"
+              icon="external"
               onPress={() =>
                 void openExternalUrl(SUPPORT_CONFIG.privacyUrl, () =>
                   toast.info("Privacy Policy", SUPPORT_CONFIG.privacyUrl)
                 )
               }
-              style={({ pressed }) => [styles.linkRow, pressed && styles.rowPressed]}
-            >
-              <Text style={styles.linkRowTitle}>Privacy Policy</Text>
-              <ExternalLink size={16} color="#9CA3AF" strokeWidth={1.9} />
-            </Pressable>
+            />
             <View style={styles.rowDivider} />
-            <Pressable
+            <SupportLinkRow
+              title="Refund Policy"
+              icon="external"
               onPress={() =>
                 void openExternalUrl(SUPPORT_CONFIG.refundUrl, () =>
                   toast.info("Refund Policy", SUPPORT_CONFIG.refundUrl)
                 )
               }
-              style={({ pressed }) => [styles.linkRow, pressed && styles.rowPressed]}
-            >
-              <Text style={styles.linkRowTitle}>Refund Policy</Text>
-              <ExternalLink size={16} color="#9CA3AF" strokeWidth={1.9} />
-            </Pressable>
+            />
           </View>
 
           <Text style={styles.footerVersion}>
@@ -623,6 +607,43 @@ export default function SupportScreen() {
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
+  );
+}
+
+function SupportLinkRow({
+  title,
+  subtitle,
+  icon,
+  onPress,
+}: {
+  title: string;
+  subtitle?: string;
+  icon: "chevron" | "external";
+  onPress: () => void;
+}) {
+  const [pressed, setPressed] = useState(false);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      onPressIn={() => setPressed(true)}
+      onPressOut={() => setPressed(false)}
+      android_ripple={{ color: "#F1F5F9" }}
+      style={pressed ? styles.rowPressed : undefined}
+    >
+      <View style={styles.linkRow}>
+        <View style={styles.linkRowLeft}>
+          <Text style={styles.linkRowTitle}>{title}</Text>
+          {subtitle ? <Text style={styles.linkRowSub}>{subtitle}</Text> : null}
+        </View>
+        {icon === "chevron" ? (
+          <ChevronRight size={17} color="#9CA3AF" strokeWidth={2} />
+        ) : (
+          <ExternalLink size={16} color="#9CA3AF" strokeWidth={1.9} />
+        )}
+      </View>
+    </Pressable>
   );
 }
 
@@ -1051,25 +1072,29 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    minHeight: 52,
     paddingHorizontal: 16,
     paddingVertical: 14,
+    gap: 12,
   },
-  linkRowLeft: { flex: 1, paddingRight: 10 },
+  linkRowLeft: { flex: 1, minWidth: 0 },
   linkRowTitle: {
     fontFamily: "PlusJakartaSans_500Medium",
     fontSize: 14,
+    lineHeight: 19,
     color: "#111827",
   },
   linkRowSub: {
     fontFamily: "PlusJakartaSans_400Regular",
     fontSize: 12,
+    lineHeight: 17,
     color: "#6B7280",
     marginTop: 2,
   },
   rowDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: "#E5E7EB",
-    marginLeft: 16,
+    marginHorizontal: 16,
   },
   rowPressed: {
     backgroundColor: "#F9FAFB",

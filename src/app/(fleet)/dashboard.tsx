@@ -694,6 +694,7 @@ export default function FleetDashboardScreen() {
         visible={Boolean(assignTarget)}
         transparent
         animationType="fade"
+        statusBarTranslucent
         onRequestClose={() => setAssignTarget(null)}
       >
         <View className="flex-1 bg-black/50 justify-end">

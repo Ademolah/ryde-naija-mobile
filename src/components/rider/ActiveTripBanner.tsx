@@ -499,6 +499,7 @@ export function ActiveTripBanner() {
         visible={pickerOpen}
         transparent
         animationType="fade"
+        statusBarTranslucent
         onRequestClose={() => setPickerOpen(false)}
       >
         <Pressable

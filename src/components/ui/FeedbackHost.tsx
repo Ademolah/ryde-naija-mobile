@@ -224,6 +224,7 @@ export function FeedbackHost() {
         visible={confirm !== null}
         transparent
         animationType="fade"
+        statusBarTranslucent
         onRequestClose={() => resolveConfirm({ confirmed: false })}
       >
         <View style={styles.modalBackdrop}>
