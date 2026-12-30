@@ -749,6 +749,7 @@ export default function ActiveTripScreen() {
             ...(bikeType ? { bikeType } : {}),
             ...(fuelType ? { fuelType } : {}),
             ...(validHeading !== undefined ? { heading: validHeading } : {}),
+            ...(deliveryId ? { activeDeliveryId: deliveryId } : {}),
           });
         } catch {
           // Ignore transient GPS read glitches during polling
@@ -772,7 +773,7 @@ export default function ActiveTripScreen() {
         timer = null;
       }
     };
-  }, [cityCode, vehicleClass, bikeType, fuelType]);
+  }, [cityCode, vehicleClass, bikeType, fuelType, deliveryId]);
 
   const etaPillText = useMemo(() => {
     if (!delivery?.dropoff) return null;
@@ -1123,6 +1124,8 @@ export default function ActiveTripScreen() {
           dropoff={delivery?.dropoff}
           riderLocation={riderLocation}
           riderHeading={riderHeading}
+          riderVehicleClass={vehicleClass}
+          riderBikeType={bikeType}
           edgeTopInset={insets.top + 64}
           edgeBottomInset={sheetHeight}
         />

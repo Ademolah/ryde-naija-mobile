@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
+  AppState,
   Easing,
   Pressable,
   ScrollView,
@@ -18,8 +19,37 @@ import { confirmAction, toast } from "@/lib/feedback";
 import { getSocket } from "@/lib/socket";
 import { supabase } from "@/lib/supabase";
 import type { BikeType, VehicleClass } from "@/store/auth.store";
-import { Coordinate, LiveMap } from "@/components/LiveMap";
+import {
+  Coordinate,
+  LiveMap,
+  type NearbyCourierMarker,
+} from "@/components/LiveMap";
 import { Button } from "@/components/ui/Button";
+
+const CITY_CENTERS: Array<{
+  code: "LOS" | "ABV" | "PHC";
+  lat: number;
+  lng: number;
+}> = [
+  { code: "LOS", lat: 6.5244, lng: 3.3792 },
+  { code: "ABV", lat: 9.0765, lng: 7.3986 },
+  { code: "PHC", lat: 4.8156, lng: 7.0498 },
+];
+
+function inferCityCode(coord: Coordinate): "LOS" | "ABV" | "PHC" {
+  let best: "LOS" | "ABV" | "PHC" = "LOS";
+  let bestDistSq = Infinity;
+  for (const city of CITY_CENTERS) {
+    const dLat = coord.lat - city.lat;
+    const dLng = coord.lng - city.lng;
+    const distSq = dLat * dLat + dLng * dLng;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      best = city.code;
+    }
+  }
+  return best;
+}
 
 interface IncomingBidPayload {
   bidId: string;
@@ -498,6 +528,11 @@ export default function BiddingScreen() {
   const [acceptingId, setAcceptingId] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [sheetHeight, setSheetHeight] = useState(290);
+  const [pickupVehicleClass, setPickupVehicleClass] =
+    useState<VehicleClass>("BIKE");
+  const [nearbyCouriers, setNearbyCouriers] = useState<NearbyCourierMarker[]>(
+    []
+  );
 
   const loadDelivery = useCallback(async () => {
     if (!deliveryId) return;
@@ -505,7 +540,7 @@ export default function BiddingScreen() {
     const { data, error } = await supabase
       .from("deliveries")
       .select(
-        "id, status, tracking_code, delivery_mode, distance_km, sender_offer_fee, pickup_address, dropoff_address, pickup_location, dropoff_location"
+        "id, status, tracking_code, delivery_mode, distance_km, sender_offer_fee, pickup_address, dropoff_address, pickup_location, dropoff_location, vehicle_class_requested"
       )
       .eq("id", deliveryId)
       .maybeSingle();
@@ -545,6 +580,17 @@ export default function BiddingScreen() {
       return;
     }
 
+    const rawVehicleClass = data.vehicle_class_requested
+      ? String(data.vehicle_class_requested)
+      : "";
+    if (
+      rawVehicleClass === "BIKE" ||
+      rawVehicleClass === "MINI_VAN" ||
+      rawVehicleClass === "TRUCK"
+    ) {
+      setPickupVehicleClass(rawVehicleClass);
+    }
+
     setDelivery({
       trackingCode: data.tracking_code
         ? String(data.tracking_code)
@@ -576,6 +622,110 @@ export default function BiddingScreen() {
   useEffect(() => {
     void loadDelivery();
   }, [loadDelivery]);
+
+  const pickupLat = delivery?.pickup?.lat;
+  const pickupLng = delivery?.pickup?.lng;
+
+  // Poll anonymized nearby online couriers while waiting for offers
+  useEffect(() => {
+    if (
+      typeof pickupLat !== "number" ||
+      typeof pickupLng !== "number" ||
+      !Number.isFinite(pickupLat) ||
+      !Number.isFinite(pickupLng)
+    ) {
+      return;
+    }
+
+    let active = true;
+    let inFlight = false;
+    let appActive =
+      AppState.currentState !== "background" &&
+      AppState.currentState !== "inactive";
+    const cityCode = inferCityCode({ lat: pickupLat, lng: pickupLng });
+
+    const fetchNearby = async () => {
+      if (!active || !appActive || inFlight) return;
+      inFlight = true;
+      try {
+        const res = await api.get("/geo/nearby", {
+          params: {
+            cityCode,
+            vehicleClass: pickupVehicleClass,
+            lat: pickupLat,
+            lng: pickupLng,
+            radiusMeters: 6000,
+            ...(pickupVehicleClass === "BIKE"
+              ? { includePedalBicycles: "true", includeEBikes: "true" }
+              : {}),
+          },
+        });
+        if (!active) return;
+
+        const rows = res?.data?.data;
+        if (!Array.isArray(rows)) return;
+
+        const parsed: NearbyCourierMarker[] = [];
+        for (const row of rows.slice(0, 15)) {
+          const item = row as {
+            riderProfileId?: unknown;
+            lat?: unknown;
+            lng?: unknown;
+            vehicleClass?: unknown;
+            bikeType?: unknown;
+          };
+          const latNum = Number(item?.lat);
+          const lngNum = Number(item?.lng);
+          const riderProfileId = String(item?.riderProfileId ?? "");
+          if (
+            !riderProfileId ||
+            !Number.isFinite(latNum) ||
+            !Number.isFinite(lngNum)
+          ) {
+            continue;
+          }
+          const vehicleClass: VehicleClass =
+            item.vehicleClass === "BIKE" ||
+            item.vehicleClass === "MINI_VAN" ||
+            item.vehicleClass === "TRUCK"
+              ? item.vehicleClass
+              : pickupVehicleClass;
+          const bikeType: BikeType | null =
+            item.bikeType === "BICYCLE" || item.bikeType === "MOTORCYCLE"
+              ? item.bikeType
+              : null;
+
+          parsed.push({
+            riderProfileId,
+            lat: latNum,
+            lng: lngNum,
+            vehicleClass,
+            bikeType,
+          });
+        }
+        setNearbyCouriers(parsed);
+      } catch {
+        // Keep bidding usable if radar polling hits a transient error
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void fetchNearby();
+    const interval = setInterval(() => void fetchNearby(), 7000);
+    const sub = AppState.addEventListener("change", (nextState) => {
+      appActive = nextState === "active";
+      if (appActive) {
+        void fetchNearby();
+      }
+    });
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+      sub.remove();
+    };
+  }, [pickupLat, pickupLng, pickupVehicleClass]);
 
   // Listen for live incoming rider offers, direct accepts & reconnect sync
   useEffect(() => {
@@ -868,6 +1018,7 @@ export default function BiddingScreen() {
         activeLeg="pickup"
         pickup={delivery?.pickup}
         dropoff={delivery?.dropoff}
+        nearbyCouriers={nearbyCouriers}
         edgeTopInset={insets.top + 64}
         edgeBottomInset={sheetHeight}
         showRecenter

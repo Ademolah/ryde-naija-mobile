@@ -729,6 +729,8 @@ export default function LiveTrackingScreen() {
         dropoff={dropoff}
         riderLocation={riderLocation}
         riderHeading={heading}
+        riderVehicleClass={vehicleInfo.vehicleClass}
+        riderBikeType={vehicleInfo.bikeType}
         edgeTopInset={insets.top + 64}
         edgeBottomInset={sheetHeight}
         showRecenter

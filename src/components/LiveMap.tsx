@@ -1,7 +1,19 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, View } from "react-native";
 import MapView, { Marker, Polyline, PROVIDER_DEFAULT } from "react-native-maps";
-import { MapPin, Navigation } from "lucide-react-native";
+import Svg, { Polygon } from "react-native-svg";
+import {
+  Bike,
+  MapPin,
+  Motorbike,
+  Navigation,
+  Truck,
+  Van,
+} from "lucide-react-native";
+
+export type MapVehicleClass = "BIKE" | "MINI_VAN" | "TRUCK";
+export type MapBikeType = "MOTORCYCLE" | "BICYCLE";
+type VehicleIconKey = "bicycle" | "motorbike" | "van" | "truck" | "navigation";
 
 export interface Coordinate {
   lat: number;
@@ -12,6 +24,8 @@ export interface NearbyCourierMarker {
   riderProfileId: string;
   lat: number;
   lng: number;
+  vehicleClass?: MapVehicleClass;
+  bikeType?: MapBikeType | null;
 }
 
 interface LiveMapProps {
@@ -19,6 +33,8 @@ interface LiveMapProps {
   dropoff?: Coordinate;
   riderLocation?: Coordinate | null;
   riderHeading?: number;
+  riderVehicleClass?: MapVehicleClass;
+  riderBikeType?: MapBikeType | null;
   nearbyCouriers?: NearbyCourierMarker[];
   height?: number;
   fullBleed?: boolean;
@@ -27,6 +43,50 @@ interface LiveMapProps {
   edgeBottomInset?: number;
   edgeTopInset?: number;
   showRecenter?: boolean;
+}
+
+function resolveVehicleIconKey(
+  vehicleClass?: MapVehicleClass,
+  bikeType?: MapBikeType | null
+): VehicleIconKey {
+  if (vehicleClass === "MINI_VAN") return "van";
+  if (vehicleClass === "TRUCK") return "truck";
+  if (vehicleClass === "BIKE") {
+    return bikeType === "BICYCLE" ? "bicycle" : "motorbike";
+  }
+  return "navigation";
+}
+
+function VehicleIcon({
+  kind,
+  size,
+  color,
+  strokeWidth = 2.1,
+}: {
+  kind: VehicleIconKey;
+  size: number;
+  color: string;
+  strokeWidth?: number;
+}) {
+  switch (kind) {
+    case "bicycle":
+      return <Bike size={size} color={color} strokeWidth={strokeWidth} />;
+    case "motorbike":
+      return <Motorbike size={size} color={color} strokeWidth={strokeWidth} />;
+    case "van":
+      return <Van size={size} color={color} strokeWidth={strokeWidth} />;
+    case "truck":
+      return <Truck size={size} color={color} strokeWidth={strokeWidth} />;
+    default:
+      return (
+        <Navigation
+          size={Math.max(11, size - 3)}
+          color={color}
+          fill={color}
+          strokeWidth={2}
+        />
+      );
+  }
 }
 
 // inDrive-inspired twilight dark theme (Android Google Maps)
@@ -219,11 +279,69 @@ const DEFAULT_CENTER = {
   longitudeDelta: 0.06,
 };
 
+function useBriefMarkerTracking(triggerKey: string | boolean): boolean {
+  const [tracking, setTracking] = useState(Boolean(triggerKey));
+
+  useEffect(() => {
+    if (!triggerKey) {
+      setTracking(false);
+      return;
+    }
+    setTracking(true);
+    const timer = setTimeout(() => {
+      setTracking(false);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [triggerKey]);
+
+  return tracking;
+}
+
+function NearbyCourierPin({
+  courier,
+  isDark,
+}: {
+  courier: NearbyCourierMarker;
+  isDark: boolean;
+}) {
+  const iconKey = resolveVehicleIconKey(courier.vehicleClass, courier.bikeType);
+  const tracksChanges = useBriefMarkerTracking(
+    `${courier.riderProfileId}-${iconKey}`
+  );
+
+  return (
+    <Marker
+      coordinate={{ latitude: courier.lat, longitude: courier.lng }}
+      anchor={{ x: 0.5, y: 0.5 }}
+      tracksViewChanges={tracksChanges}
+    >
+      <View
+        style={[
+          styles.nearbyPuck,
+          {
+            backgroundColor: isDark ? "#1D2128" : "#FFFFFF",
+            borderColor: isDark ? "#475569" : "#CBD5E1",
+          },
+        ]}
+      >
+        <VehicleIcon
+          kind={iconKey}
+          size={14}
+          color={isDark ? "#E2E8F0" : "#0B0F19"}
+          strokeWidth={2.1}
+        />
+      </View>
+    </Marker>
+  );
+}
+
 export function LiveMap({
   pickup,
   dropoff,
   riderLocation,
   riderHeading,
+  riderVehicleClass,
+  riderBikeType,
   nearbyCouriers = [],
   height,
   fullBleed = false,
@@ -237,6 +355,19 @@ export function LiveMap({
   const lastFitKeyRef = useRef<string | null>(null);
   const isDark = theme === "dark";
 
+  const riderIconKey = resolveVehicleIconKey(riderVehicleClass, riderBikeType);
+  const hasValidHeading =
+    typeof riderHeading === "number" && Number.isFinite(riderHeading);
+  const hasRider = Boolean(riderLocation);
+
+  // Brief rasterization window so Android Google Maps captures SVG icons cleanly, then caches them
+  const vehicleTracksChanges = useBriefMarkerTracking(
+    hasRider ? `puck-${riderIconKey}` : false
+  );
+  const pointerTracksChanges = useBriefMarkerTracking(
+    hasRider && hasValidHeading
+  );
+
   const fitMap = useCallback(() => {
     const points: Array<{ latitude: number; longitude: number }> = [];
     if (activeLeg === "pickup" && pickup) {
@@ -248,7 +379,6 @@ export function LiveMap({
     if (riderLocation) {
       points.push({ latitude: riderLocation.lat, longitude: riderLocation.lng });
     }
-    // Fallback so single pickup pins still frame cleanly
     if (points.length === 0 && pickup) {
       points.push({ latitude: pickup.lat, longitude: pickup.lng });
     }
@@ -343,7 +473,9 @@ export function LiveMap({
                 { latitude: pickup.lat, longitude: pickup.lng },
                 { latitude: dropoff.lat, longitude: dropoff.lng },
               ]}
-              strokeColor={isDark ? "rgba(15, 23, 42, 0.7)" : "rgba(255, 255, 255, 0.85)"}
+              strokeColor={
+                isDark ? "rgba(15, 23, 42, 0.7)" : "rgba(255, 255, 255, 0.85)"
+              }
               strokeWidth={activeLeg === "pickup" ? 8 : 5}
               lineCap="round"
               lineJoin="round"
@@ -370,7 +502,7 @@ export function LiveMap({
           </>
         ) : null}
 
-        {/* Active Rider Approach / Navigation Line (Glowing emerald) */}
+        {/* Active Rider Approach / Navigation Line */}
         {riderLocation && activeTarget ? (
           <>
             <Polyline
@@ -430,7 +562,7 @@ export function LiveMap({
           </Marker>
         ) : null}
 
-        {/* Drop-off Marker (inDrive-style crisp pin) */}
+        {/* Drop-off Marker */}
         {dropoff ? (
           <Marker
             coordinate={{ latitude: dropoff.lat, longitude: dropoff.lng }}
@@ -472,74 +604,60 @@ export function LiveMap({
 
         {/* Nearby Online Riders */}
         {nearbyCouriers.map((c) => (
-          <Marker
-            key={c.riderProfileId}
-            coordinate={{ latitude: c.lat, longitude: c.lng }}
-            anchor={{ x: 0.5, y: 0.5 }}
-            tracksViewChanges={false}
-          >
-            <View
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 14,
-                backgroundColor: isDark ? "#1D2128" : "#FFFFFF",
-                borderWidth: 1.5,
-                borderColor: isDark ? "#475569" : "#CBD5E1",
-                alignItems: "center",
-                justifyContent: "center",
-                elevation: 3,
-              }}
-            >
-              <Navigation
-                size={12}
-                color={isDark ? "#E2E8F0" : "#0B0F19"}
-                strokeWidth={2.2}
-              />
-            </View>
-          </Marker>
+          <NearbyCourierPin
+            key={`${c.riderProfileId}-${resolveVehicleIconKey(c.vehicleClass, c.bikeType)}`}
+            courier={c}
+            isDark={isDark}
+          />
         ))}
 
-        {/* Assigned Live Moving Rider (Heading-Rotated Puck) */}
-        {riderLocation ? (
+        {/* Orbiting Direction Arrow (rotates smoothly with GPS heading) */}
+        {riderLocation && hasValidHeading ? (
           <Marker
+            key="rider-heading-pointer"
             coordinate={{
               latitude: riderLocation.lat,
               longitude: riderLocation.lng,
             }}
             anchor={{ x: 0.5, y: 0.5 }}
-            rotation={typeof riderHeading === "number" ? riderHeading : 0}
+            rotation={riderHeading}
             flat
-            tracksViewChanges={false}
+            zIndex={9}
+            tracksViewChanges={pointerTracksChanges}
           >
-            <View
-              style={{
-                width: 48,
-                height: 48,
-                borderRadius: 24,
-                backgroundColor: "rgba(16, 185, 129, 0.24)",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <View
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 17,
-                  backgroundColor: "#0B0F19",
-                  borderWidth: 2.5,
-                  borderColor: "#10B981",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  elevation: 6,
-                }}
-              >
-                <Navigation
-                  size={15}
+            <View style={styles.pointerFrame} pointerEvents="none">
+              <Svg width={64} height={64} viewBox="0 0 64 64">
+                <Polygon
+                  points="32,2 25,13 39,13"
+                  fill="#10B981"
+                  stroke="#FFFFFF"
+                  strokeWidth={1.5}
+                  strokeLinejoin="round"
+                />
+              </Svg>
+            </View>
+          </Marker>
+        ) : null}
+
+        {/* Upright Vehicle Marker (stays readable at every compass heading) */}
+        {riderLocation ? (
+          <Marker
+            key={`rider-puck-${riderIconKey}`}
+            coordinate={{
+              latitude: riderLocation.lat,
+              longitude: riderLocation.lng,
+            }}
+            anchor={{ x: 0.5, y: 0.5 }}
+            zIndex={10}
+            tracksViewChanges={vehicleTracksChanges}
+          >
+            <View style={styles.riderHalo}>
+              <View style={styles.riderPuck}>
+                <VehicleIcon
+                  kind={riderIconKey}
+                  size={19}
                   color="#FFFFFF"
-                  fill="#FFFFFF"
-                  strokeWidth={2}
+                  strokeWidth={2.1}
                 />
               </View>
             </View>
@@ -547,7 +665,7 @@ export function LiveMap({
         ) : null}
       </MapView>
 
-      {/* Floating Recenter Button (matches inDrive bottom-right button) */}
+      {/* Floating Recenter Button */}
       {shouldShowRecenter ? (
         <Pressable
           onPress={fitMap}
@@ -573,6 +691,48 @@ export function LiveMap({
 }
 
 const styles = StyleSheet.create({
+  nearbyPuck: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 3,
+    shadowColor: "#000000",
+    shadowOpacity: 0.16,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 1 },
+  },
+  pointerFrame: {
+    width: 64,
+    height: 64,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  riderHalo: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: "rgba(16, 185, 129, 0.22)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  riderPuck: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "#0B0F19",
+    borderWidth: 2.5,
+    borderColor: "#10B981",
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 6,
+    shadowColor: "#000000",
+    shadowOpacity: 0.28,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+  },
   recenterButton: {
     position: "absolute",
     right: 16,
