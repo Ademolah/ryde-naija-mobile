@@ -1,9 +1,10 @@
 import { useEffect, useRef } from "react";
-import { Animated, Easing, StatusBar, Text, View } from "react-native";
+import { Animated, Easing, Image, StatusBar, Text, View } from "react-native";
 import { useRouter } from "expo-router";
-import { ArrowUpRight } from "lucide-react-native";
 import { useAuthStore } from "@/store/auth.store";
 import { getPostAuthRoute } from "@/lib/auth-routing";
+
+const BRAND_ICON = require("../../assets/Senddly_icon.png");
 
 export default function Index() {
   const router = useRouter();
@@ -74,21 +75,23 @@ export default function Index() {
       {/* Top spacer for balanced optical centering */}
       <View />
 
-      {/* Center Brand Mark (Placeholder Logo) */}
+      {/* Center Brand Mark */}
       <View className="items-center">
         <Animated.View
           style={{
             opacity: logoOpacity,
             transform: [{ scale: logoScale }],
+            overflow: "hidden",
           }}
           className="w-[72px] h-[72px] rounded-[20px] bg-surface items-center justify-center mb-6"
         >
-          <View className="flex-row items-center">
-            <Text className="font-bold text-[26px] tracking-tighter text-obsidian">
-              S
-            </Text>
-            <ArrowUpRight size={18} color="#0B0F19" strokeWidth={3} style={{ marginLeft: -2, marginTop: -8 }} />
-          </View>
+          <Image
+            source={BRAND_ICON}
+            style={{ width: 48, height: 48 }}
+            resizeMode="contain"
+            fadeDuration={0}
+            accessibilityLabel="Senddly icon"
+          />
         </Animated.View>
 
         <Animated.View

@@ -3,6 +3,7 @@ import {
   Animated,
   Dimensions,
   Easing,
+  Image,
   Pressable,
   ScrollView,
   Text,
@@ -28,6 +29,7 @@ const { height: SCREEN_HEIGHT } = Dimensions.get("window");
 //};
 
 const HERO_IMAGE = require("../../../assets/senddly2.jpeg");
+const BRAND_LOGO = require("../../../assets/Senddly_icon.png");
 
 const ROLE_OPTIONS: Array<{
   key: SelectedRole;
@@ -169,8 +171,23 @@ export default function OnboardingScreen() {
           style={{ top: insets.top + 14 }}
           className="absolute left-6 flex-row items-center gap-2.5"
         >
-          <View className="w-8 h-8 rounded-lg bg-surface items-center justify-center">
-            <Text className="font-bold text-obsidian text-sm">S</Text>
+          <View
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 9,
+              backgroundColor: "#FFFFFF",
+              alignItems: "center",
+              justifyContent: "center",
+              overflow: "hidden",
+            }}
+          >
+            <Image
+              source={BRAND_LOGO}
+              style={{ width: 24, height: 24 }}
+              resizeMode="contain"
+              accessibilityLabel="Senddly logo"
+            />
           </View>
           <Text className="font-bold text-lg tracking-tight text-surface">
             Senddly

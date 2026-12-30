@@ -4,7 +4,10 @@ import {
   Text,
   Pressable,
   KeyboardAvoidingView,
+  Linking,
+  Modal,
   ScrollView,
+  StyleSheet,
   TextInput,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -13,10 +16,13 @@ import Animated, { FadeInDown } from "react-native-reanimated";
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   Eye,
   EyeOff,
+  KeyRound,
   Mail,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react-native";
 import { supabase } from "@/lib/supabase";
 import { api } from "@/lib/api";
@@ -33,8 +39,60 @@ import { toast } from "@/lib/feedback";
 
 const OTP_LENGTH = 6;
 const RESEND_COOLDOWN_SECONDS = 60;
+const RECOVERY_MIN_PASSWORD_LENGTH = 8;
+const TERMS_VERSION = "2026-12";
+const TERMS_URL = "https://senddly.com/terms";
+const PRIVACY_URL = "https://senddly.com/privacy";
 
-type AuthMode = "signin" | "signup" | "verify-otp";
+const TERMS_HIGHLIGHTS = [
+  {
+    title: "1. Eligibility & Account Security",
+    body: "You must be at least 18 years old and legally able to contract under Nigerian law. Provide accurate details matching your government ID and keep your credentials secure.",
+  },
+  {
+    title: "2. Platform Role",
+    body: "Senddly connects senders, merchants, independent riders, and fleet partners. Riders and fleet partners operate as independent contractors, not employees or agents of Senddly.",
+  },
+  {
+    title: "3. Pricing, Escrow & Handover",
+    body: "Upfront offers, escrow payments, wallets, and payouts are managed on the platform. Pickups and deliveries require 4-digit handover PIN verification and photo proof.",
+  },
+  {
+    title: "4. Prohibited Items & Acceptable Use",
+    body: "Do not ship illegal, dangerous, or restricted items, bypass verification checks, or misuse the platform.",
+  },
+  {
+    title: "5. Disputes, Suspension & Governing Law",
+    body: "Accounts may be suspended for fraud, safety risks, or lapsed verification. These Terms are governed by the laws of the Federal Republic of Nigeria. Legal contact: legal@senddly.com.",
+  },
+];
+
+type AuthMode =
+  | "signin"
+  | "signup"
+  | "verify-otp"
+  | "forgot-email"
+  | "forgot-otp"
+  | "reset-password";
+
+interface PendingTermsContext {
+  email: string;
+  authMeta?: Record<string, unknown>;
+  signupPayload: PendingSignupData | null;
+}
+
+function hasAcceptedTerms(authMeta?: Record<string, unknown>): boolean {
+  const raw = authMeta?.terms_accepted_at;
+  return typeof raw === "string" && raw.trim().length > 0;
+}
+
+function getMetaString(
+  meta: Record<string, unknown> | undefined,
+  key: string
+): string {
+  const val = meta?.[key];
+  return typeof val === "string" ? val : "";
+}
 type BootstrapRole = "SENDER" | "MERCHANT" | "RIDER" | "FLEET_OWNER";
 
 interface PendingSignupData {
@@ -61,8 +119,24 @@ export default function LoginScreen() {
   }>();
   const fetchMe = useAuthStore((s) => s.fetchMe);
   const otpInputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const recoveryOtpInputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
   const [mode, setMode] = useState<AuthMode>("signin");
+  const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [recoveryOtp, setRecoveryOtp] = useState("");
+  const [recoveryVerified, setRecoveryVerified] = useState(false);
+  const [recoveryCooldown, setRecoveryCooldown] = useState(0);
+  const [recoveryResending, setRecoveryResending] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
+  const [termsModalOpen, setTermsModalOpen] = useState(false);
+  const [termsChecked, setTermsChecked] = useState(false);
+  const [termsSaving, setTermsSaving] = useState(false);
+  const [pendingTerms, setPendingTerms] = useState<PendingTermsContext | null>(
+    null
+  );
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [localPhone, setLocalPhone] = useState("");
@@ -89,6 +163,14 @@ export default function LoginScreen() {
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
+  useEffect(() => {
+    if (recoveryCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setRecoveryCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [recoveryCooldown]);
+
   const handlePhoneChange = (text: string) => {
     setLocalPhone(formatNigerianLocalPhone(text));
   };
@@ -111,34 +193,39 @@ export default function LoginScreen() {
 
   const bootstrapAndRoute = async (
     targetEmail: string,
-    authMeta?: Record<string, string>,
+    authMeta?: Record<string, unknown>,
     signupOverride?: PendingSignupData | null
   ): Promise<boolean> => {
     let user: UserProfile | null = await fetchMe();
+    const metaPhone = getMetaString(authMeta, "phone_number");
 
     if (!user && signupOverride) {
       await api.post("/auth/bootstrap", signupOverride);
       user = await fetchMe();
-    } else if (!user && authMeta?.phone_number) {
-      const fallbackParts = (authMeta.full_name ?? "")
+    } else if (!user && metaPhone) {
+      const metaFullRaw = getMetaString(authMeta, "full_name");
+      const fallbackParts = metaFullRaw
         .trim()
         .split(/\s+/)
         .filter(Boolean);
-      const metaFirst = authMeta.first_name?.trim() || fallbackParts[0] || "";
+      const metaFirst =
+        getMetaString(authMeta, "first_name").trim() || fallbackParts[0] || "";
       const metaLast =
-        authMeta.last_name?.trim() || fallbackParts.slice(1).join(" ") || "";
+        getMetaString(authMeta, "last_name").trim() ||
+        fallbackParts.slice(1).join(" ") ||
+        "";
       const metaFull =
-        authMeta.full_name?.trim() ||
+        metaFullRaw.trim() ||
         `${metaFirst} ${metaLast}`.trim() ||
         targetEmail.split("@")[0];
 
       await api.post("/auth/bootstrap", {
-        phoneNumber: authMeta.phone_number,
+        phoneNumber: metaPhone,
         firstName: metaFirst || undefined,
         lastName: metaLast || undefined,
         fullName: metaFull,
         email: targetEmail,
-        role: normalizeBootstrapRole(authMeta.role),
+        role: normalizeBootstrapRole(authMeta?.role),
       });
       user = await fetchMe();
     }
@@ -269,7 +356,23 @@ export default function LoginScreen() {
           return;
         }
 
+        const signupMeta = (data.user?.user_metadata ??
+          data.session.user?.user_metadata) as
+          | Record<string, unknown>
+          | undefined;
+        if (!hasAcceptedTerms(signupMeta)) {
+          setPendingTerms({
+            email: cleanEmail,
+            authMeta: signupMeta,
+            signupPayload,
+          });
+          setTermsChecked(false);
+          setTermsModalOpen(true);
+          return;
+        }
+
         await api.post("/auth/bootstrap", signupPayload);
+        authMeta = signupMeta as Record<string, string> | undefined;
       } else {
         const { data, error } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
@@ -341,9 +444,20 @@ export default function LoginScreen() {
         return;
       }
 
-      const authMeta = data.user?.user_metadata as
-        | Record<string, string>
+      const authMeta = (data.user?.user_metadata ??
+        data.session.user?.user_metadata) as
+        | Record<string, unknown>
         | undefined;
+      if (!hasAcceptedTerms(authMeta)) {
+        setPendingTerms({
+          email: targetEmail,
+          authMeta,
+          signupPayload: pendingSignup,
+        });
+        setTermsChecked(false);
+        setTermsModalOpen(true);
+        return;
+      }
       await bootstrapAndRoute(targetEmail, authMeta, pendingSignup);
     } catch (err: unknown) {
       const message =
@@ -387,14 +501,383 @@ export default function LoginScreen() {
     }
   };
 
+  const openLegalUrl = async (url: string, label: string) => {
+    try {
+      await Linking.openURL(url);
+    } catch {
+      toast.info(label, url);
+    }
+  };
+
+  const handleAcceptTerms = async () => {
+    if (!termsChecked || !pendingTerms || termsSaving) return;
+    setTermsSaving(true);
+    try {
+      const acceptedAt = new Date().toISOString();
+      const { data, error } = await supabase.auth.updateUser({
+        data: {
+          terms_accepted_at: acceptedAt,
+          terms_version: TERMS_VERSION,
+        },
+      });
+      if (error) throw error;
+
+      const updatedMeta = (data.user?.user_metadata ?? {
+        ...(pendingTerms.authMeta ?? {}),
+        terms_accepted_at: acceptedAt,
+        terms_version: TERMS_VERSION,
+      }) as Record<string, unknown>;
+
+      const ok = await bootstrapAndRoute(
+        pendingTerms.email,
+        updatedMeta,
+        pendingTerms.signupPayload
+      );
+      if (ok) {
+        setTermsModalOpen(false);
+        setPendingTerms(null);
+        setTermsChecked(false);
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Could not save your acceptance. Please try again.";
+      toast.error("Please try again", message);
+    } finally {
+      setTermsSaving(false);
+    }
+  };
+
+  const handleDeclineTerms = async () => {
+    if (termsSaving) return;
+    setTermsModalOpen(false);
+    setPendingTerms(null);
+    setTermsChecked(false);
+    await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+    setMode("signin");
+  };
+
+  const handleOpenForgotPassword = () => {
+    setRecoveryEmail(email.trim().toLowerCase());
+    setRecoveryOtp("");
+    setRecoveryVerified(false);
+    setNewPassword("");
+    setConfirmNewPassword("");
+    setShowNewPassword(false);
+    setShowConfirmNewPassword(false);
+    setMode("forgot-email");
+  };
+
+  const handleRecoveryOtpChange = (text: string) => {
+    setRecoveryOtp(text.replace(/\D/g, "").slice(0, OTP_LENGTH));
+  };
+
+  const handleRequestRecoveryOtp = async () => {
+    const cleanEmail = recoveryEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      toast.warning(
+        "Check email",
+        "Enter the valid email address linked to your account."
+      );
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+      if (error) {
+        const status = (error as { status?: number }).status;
+        const msg = error.message.toLowerCase();
+        if (status === 429 || msg.includes("rate limit") || msg.includes("seconds")) {
+          toast.warning("Please wait", error.message);
+          return;
+        }
+        if (msg.includes("network") || msg.includes("fetch")) {
+          throw error;
+        }
+      }
+
+      setRecoveryEmail(cleanEmail);
+      setRecoveryOtp("");
+      setRecoveryVerified(false);
+      setRecoveryCooldown(RESEND_COOLDOWN_SECONDS);
+      setMode("forgot-otp");
+      toast.success(
+        "Reset code sent",
+        `If an account exists for ${cleanEmail}, check your inbox for a ${OTP_LENGTH}-digit code.`
+      );
+      setTimeout(() => recoveryOtpInputRef.current?.focus(), 250);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Could not send a password reset code right now.";
+      toast.error("Request failed", message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyRecoveryOtp = async () => {
+    const cleanEmail = recoveryEmail.trim().toLowerCase();
+    const cleanOtp = recoveryOtp.trim();
+    if (cleanOtp.length !== OTP_LENGTH) {
+      toast.warning(
+        "Enter reset code",
+        `Type the ${OTP_LENGTH}-digit code sent to ${cleanEmail}.`
+      );
+      recoveryOtpInputRef.current?.focus();
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.auth.verifyOtp({
+        email: cleanEmail,
+        token: cleanOtp,
+        type: "recovery",
+      });
+      if (error) throw error;
+      if (!data.session) {
+        throw new Error(
+          "Could not start recovery session. Please request a new code."
+        );
+      }
+
+      setRecoveryVerified(true);
+      setRecoveryOtp("");
+      setNewPassword("");
+      setConfirmNewPassword("");
+      setMode("reset-password");
+      toast.success("Code verified", "Choose a new password for your account.");
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "That reset code is invalid or expired. Please try again.";
+      toast.error("Verification failed", message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendRecoveryOtp = async () => {
+    if (recoveryCooldown > 0 || recoveryResending) return;
+    const cleanEmail = recoveryEmail.trim().toLowerCase();
+    if (!cleanEmail) return;
+
+    setRecoveryResending(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+      if (error) {
+        const status = (error as { status?: number }).status;
+        const msg = error.message.toLowerCase();
+        if (status === 429 || msg.includes("rate limit") || msg.includes("seconds")) {
+          toast.warning("Please wait", error.message);
+          return;
+        }
+        if (msg.includes("network") || msg.includes("fetch")) {
+          throw error;
+        }
+      }
+
+      setRecoveryOtp("");
+      setRecoveryCooldown(RESEND_COOLDOWN_SECONDS);
+      toast.success(
+        "New code sent",
+        `If an account exists for ${cleanEmail}, a fresh ${OTP_LENGTH}-digit code is on its way.`
+      );
+      recoveryOtpInputRef.current?.focus();
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Could not resend reset code right now.";
+      toast.error("Resend failed", message);
+    } finally {
+      setRecoveryResending(false);
+    }
+  };
+
+  const handleUpdatePassword = async () => {
+    if (!recoveryVerified) {
+      setMode("forgot-email");
+      return;
+    }
+    if (newPassword.length < RECOVERY_MIN_PASSWORD_LENGTH) {
+      toast.warning(
+        "Password too short",
+        `Use at least ${RECOVERY_MIN_PASSWORD_LENGTH} characters for your new password.`
+      );
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      toast.warning(
+        "Passwords do not match",
+        "Make sure both new password fields are identical."
+      );
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const { data, error } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+      if (error) throw error;
+
+      await supabase.auth.signOut({ scope: "others" }).catch(() => {});
+
+      const targetEmail =
+        recoveryEmail.trim().toLowerCase() || data.user?.email || "";
+      const authMeta = data.user?.user_metadata as
+        | Record<string, unknown>
+        | undefined;
+
+      setEmail(targetEmail);
+      setPassword("");
+      setNewPassword("");
+      setConfirmNewPassword("");
+      setRecoveryVerified(false);
+      setRecoveryOtp("");
+
+      toast.success("Password updated", "Your account password has been changed.");
+
+      const routed = await bootstrapAndRoute(targetEmail, authMeta, null);
+      if (!routed) {
+        await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+        setMode("signin");
+      }
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Could not update your password. Please try again.";
+      toast.error("Update failed", message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleBack = () => {
     if (mode === "verify-otp") {
       setOtpCode("");
       setMode(pendingSignup ? "signup" : "signin");
       return;
     }
+    if (mode === "forgot-email") {
+      setMode("signin");
+      return;
+    }
+    if (mode === "forgot-otp") {
+      setRecoveryOtp("");
+      setMode("forgot-email");
+      return;
+    }
+    if (mode === "reset-password") {
+      setNewPassword("");
+      setConfirmNewPassword("");
+      setRecoveryVerified(false);
+      void supabase.auth.signOut({ scope: "local" }).catch(() => {});
+      setMode("signin");
+      return;
+    }
     router.back();
   };
+
+  const termsModal = (
+    <Modal
+      visible={termsModalOpen}
+      transparent
+      animationType="fade"
+      statusBarTranslucent
+      onRequestClose={() => {}}
+    >
+      <View style={styles.modalBackdrop}>
+        <View style={styles.modalCard}>
+          <View style={styles.modalHeader}>
+            <View style={styles.modalIconWrap}>
+              <ShieldCheck size={20} color="#059669" strokeWidth={2.2} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.modalTitle}>Terms & Conditions</Text>
+              <Text style={styles.modalSubtitle}>
+                Please review and accept before continuing to Senddly.
+              </Text>
+            </View>
+          </View>
+
+          <ScrollView
+            style={styles.modalScroll}
+            contentContainerStyle={styles.modalScrollContent}
+            showsVerticalScrollIndicator
+          >
+            {TERMS_HIGHLIGHTS.map((section) => (
+              <View key={section.title} style={styles.termItem}>
+                <Text style={styles.termTitle}>{section.title}</Text>
+                <Text style={styles.termBody}>{section.body}</Text>
+              </View>
+            ))}
+
+            <View style={styles.legalLinksRow}>
+              <Pressable
+                hitSlop={6}
+                onPress={() => void openLegalUrl(TERMS_URL, "Terms of Service")}
+              >
+                <Text style={styles.legalLink}>Full Terms of Service</Text>
+              </Pressable>
+              <Text style={styles.legalDot}>·</Text>
+              <Pressable
+                hitSlop={6}
+                onPress={() => void openLegalUrl(PRIVACY_URL, "Privacy Policy")}
+              >
+                <Text style={styles.legalLink}>Privacy Policy</Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: termsChecked }}
+            onPress={() => setTermsChecked((prev) => !prev)}
+            style={styles.checkboxRow}
+          >
+            <View
+              style={[
+                styles.checkboxBox,
+                termsChecked && styles.checkboxBoxChecked,
+              ]}
+            >
+              {termsChecked ? (
+                <Check size={14} color="#FFFFFF" strokeWidth={3} />
+              ) : null}
+            </View>
+            <Text style={styles.checkboxLabel}>
+              I have read and agree to Senddly&apos;s Terms of Service and Privacy Policy.
+            </Text>
+          </Pressable>
+
+          <Button
+            label="Accept & continue"
+            loading={termsSaving}
+            disabled={!termsChecked || termsSaving}
+            onPress={() => void handleAcceptTerms()}
+            rightIcon={<ArrowRight size={18} color="#FFFFFF" strokeWidth={2.2} />}
+          />
+
+          <Pressable
+            disabled={termsSaving}
+            onPress={() => void handleDeclineTerms()}
+            hitSlop={8}
+            style={styles.declineBtn}
+          >
+            <Text style={styles.declineText}>Cancel and sign out</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+  );
 
   if (mode === "verify-otp") {
     const digits = Array.from({ length: OTP_LENGTH }, (_, i) => otpCode[i] ?? "");
@@ -672,9 +1155,18 @@ export default function LoginScreen() {
             />
 
             <View>
-              <Text className="font-medium text-sm text-obsidian mb-2">
-                Password
-              </Text>
+              <View className="flex-row items-center justify-between mb-2">
+                <Text className="font-medium text-sm text-obsidian">
+                  Password
+                </Text>
+                {mode === "signin" ? (
+                  <Pressable onPress={handleOpenForgotPassword} hitSlop={8}>
+                    <Text className="font-semibold text-xs text-emerald-700">
+                      Forgot password?
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
               <View className="flex-row items-center h-14 rounded-xl border border-surface-border bg-surface-subtle px-4">
                 <TextInput
                   value={password}
@@ -743,6 +1235,138 @@ export default function LoginScreen() {
           />
         </ScrollView>
       </KeyboardAvoidingView>
+      {termsModal}
     </SafeAreaView>
   );
 }
+
+const styles = StyleSheet.create({
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(11, 15, 25, 0.58)",
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingVertical: 28,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 420,
+    maxHeight: "84%",
+    backgroundColor: "#FFFFFF",
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
+    padding: 20,
+    elevation: 16,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginBottom: 14,
+  },
+  modalIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: "#0B0F19",
+    letterSpacing: -0.3,
+  },
+  modalSubtitle: {
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: "#64748B",
+    marginTop: 2,
+  },
+  modalScroll: {
+    maxHeight: 240,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    backgroundColor: "#F8FAFC",
+    marginBottom: 14,
+  },
+  modalScrollContent: {
+    padding: 14,
+    gap: 12,
+  },
+  termItem: {
+    gap: 3,
+  },
+  termTitle: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#0B0F19",
+  },
+  termBody: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: "#475569",
+  },
+  legalLinksRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingTop: 6,
+    borderTopWidth: 1,
+    borderTopColor: "#E2E8F0",
+  },
+  legalLink: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#059669",
+    textDecorationLine: "underline",
+  },
+  legalDot: {
+    fontSize: 12,
+    color: "#94A3B8",
+  },
+  checkboxRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 10,
+    marginBottom: 16,
+  },
+  checkboxBox: {
+    width: 21,
+    height: 21,
+    borderRadius: 6,
+    borderWidth: 1.8,
+    borderColor: "#CBD5E1",
+    backgroundColor: "#FFFFFF",
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: 1,
+  },
+  checkboxBoxChecked: {
+    borderColor: "#0B0F19",
+    backgroundColor: "#0B0F19",
+  },
+  checkboxLabel: {
+    flex: 1,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: "#334155",
+    fontWeight: "500",
+  },
+  declineBtn: {
+    alignItems: "center",
+    marginTop: 12,
+    paddingVertical: 4,
+  },
+  declineText: {
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+});

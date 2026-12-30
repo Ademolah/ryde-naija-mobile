@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -43,12 +44,20 @@ function firstNameOf(fullName?: string): string {
   return first || "your rider";
 }
 
-function extractError(err: unknown): { status?: number; code?: string; message: string } {
+function extractError(err: unknown): {
+  status?: number;
+  code?: string;
+  message: string;
+} {
   const res = (
     err as {
       response?: {
         status?: number;
-        data?: { code?: string; message?: string; error?: { code?: string; message?: string } };
+        data?: {
+          code?: string;
+          message?: string;
+          error?: { code?: string; message?: string };
+        };
       };
     }
   )?.response;
@@ -89,6 +98,7 @@ export function RateRiderModal({
 
   const handleSubmit = async () => {
     if (stars < 1 || stars > 5 || submitting) return;
+    Keyboard.dismiss();
 
     setSubmitting(true);
     try {
@@ -114,7 +124,10 @@ export function RateRiderModal({
     } catch (err: unknown) {
       const parsed = extractError(err);
       if (parsed.status === 409 && parsed.code === "ALREADY_RATED") {
-        toast.info("Already rated", "Your rating for this delivery is already saved.");
+        toast.info(
+          "Already rated",
+          "Your rating for this delivery is already saved."
+        );
         onClose();
         return;
       }
@@ -125,6 +138,7 @@ export function RateRiderModal({
   };
 
   const firstName = firstNameOf(riderName);
+  const isDisabled = stars === 0 || submitting;
   const ratingSummary =
     typeof currentRatingCount === "number" && currentRatingCount === 0
       ? "Current rating: New"
@@ -146,17 +160,19 @@ export function RateRiderModal({
         if (!submitting) onClose();
       }}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={styles.backdrop}
-      >
+      <KeyboardAvoidingView behavior="padding" style={styles.backdrop}>
         <View style={styles.card}>
-          <View style={styles.emeraldRail} />
-
-          <View style={styles.content}>
+          <ScrollView
+            style={styles.scrollArea}
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
             <View style={styles.headerRow}>
               <Text style={styles.eyebrow}>
-                {trackingCode ? `DELIVERY COMPLETE · ${trackingCode}` : "DELIVERY COMPLETE"}
+                {trackingCode
+                  ? `DELIVERY COMPLETE - ${trackingCode}`
+                  : "DELIVERY COMPLETE"}
               </Text>
               <Pressable
                 onPress={onClose}
@@ -172,7 +188,9 @@ export function RateRiderModal({
 
             <Text style={styles.title}>Rate {firstName}</Text>
             <Text style={styles.subtitle}>
-              Your rating updates {firstName === "your rider" ? "the rider's" : `${firstName}'s`} overall score across all completed deliveries.
+              Your rating updates{" "}
+              {firstName === "your rider" ? "the rider's" : `${firstName}'s`}{" "}
+              overall score across all completed deliveries.
             </Text>
 
             {ratingSummary ? (
@@ -207,7 +225,9 @@ export function RateRiderModal({
             </View>
 
             <Text style={styles.starCaption}>
-              {stars > 0 ? `${stars} / 5 · ${STAR_LABELS[stars]}` : "Tap a star to rate"}
+              {stars > 0
+                ? `${stars} / 5 - ${STAR_LABELS[stars]}`
+                : "Tap a star to rate"}
             </Text>
 
             <Text style={styles.inputLabel}>COMMENT (OPTIONAL)</Text>
@@ -222,26 +242,38 @@ export function RateRiderModal({
               style={styles.input}
               textAlignVertical="top"
             />
+          </ScrollView>
 
+          <View style={styles.footer}>
             <Pressable
-              disabled={stars === 0 || submitting}
+              disabled={isDisabled}
               onPress={() => void handleSubmit()}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: isDisabled, busy: submitting }}
               style={({ pressed }) => [
                 styles.submitBtn,
-                (stars === 0 || submitting) && styles.submitBtnDisabled,
-                pressed && stars > 0 && !submitting && { opacity: 0.9 },
+                isDisabled && styles.submitBtnDisabled,
+                pressed && !isDisabled && styles.submitBtnPressed,
               ]}
             >
               {submitting ? (
                 <ActivityIndicator color="#FFFFFF" size="small" />
               ) : (
-                <Text style={styles.submitBtnText}>Submit rating</Text>
+                <Text
+                  style={[
+                    styles.submitBtnText,
+                    isDisabled && styles.submitBtnTextDisabled,
+                  ]}
+                >
+                  Save rating
+                </Text>
               )}
             </Pressable>
 
             <Pressable
               disabled={submitting}
               onPress={onClose}
+              hitSlop={8}
               style={styles.skipBtn}
             >
               <Text style={styles.skipBtnText}>Not now</Text>
@@ -258,21 +290,26 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "rgba(11, 15, 25, 0.56)",
     justifyContent: "center",
+    alignItems: "center",
     paddingHorizontal: 20,
+    paddingVertical: 32,
   },
   card: {
+    width: "100%",
+    maxWidth: 420,
+    maxHeight: "88%",
     backgroundColor: "#FFFFFF",
     borderRadius: 16,
     borderWidth: 1,
     borderColor: "#E2E8F0",
-    overflow: "hidden",
   },
-  emeraldRail: {
-    height: 3,
-    backgroundColor: "#10B981",
+  scrollArea: {
+    flexShrink: 1,
   },
-  content: {
-    padding: 22,
+  scrollContent: {
+    paddingHorizontal: 22,
+    paddingTop: 22,
+    paddingBottom: 16,
   },
   headerRow: {
     flexDirection: "row",
@@ -284,7 +321,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "700",
     letterSpacing: 1.1,
-    color: "#047857",
+    color: "#64748B",
     flexShrink: 1,
   },
   closeBtn: {
@@ -336,8 +373,8 @@ const styles = StyleSheet.create({
     borderColor: "#E2E8F0",
   },
   starBtnActive: {
-    backgroundColor: "#ECFDF5",
-    borderColor: "#059669",
+    backgroundColor: "#F1F5F9",
+    borderColor: "#0B0F19",
   },
   starCaption: {
     fontSize: 12,
@@ -366,24 +403,44 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: "#0B0F19",
   },
+  footer: {
+    flexShrink: 0,
+    paddingHorizontal: 22,
+    paddingTop: 14,
+    paddingBottom: 18,
+    borderTopWidth: 1,
+    borderTopColor: "#F1F5F9",
+    backgroundColor: "#FFFFFF",
+    borderBottomLeftRadius: 15,
+    borderBottomRightRadius: 15,
+  },
   submitBtn: {
-    marginTop: 18,
     height: 48,
     borderRadius: 10,
     backgroundColor: "#0B0F19",
+    borderWidth: 1,
+    borderColor: "#0B0F19",
     alignItems: "center",
     justifyContent: "center",
+    paddingHorizontal: 16,
   },
   submitBtnDisabled: {
-    backgroundColor: "#CBD5E1",
+    backgroundColor: "#F1F5F9",
+    borderColor: "#E2E8F0",
+  },
+  submitBtnPressed: {
+    opacity: 0.9,
   },
   submitBtnText: {
     fontSize: 14,
     fontWeight: "600",
     color: "#FFFFFF",
   },
+  submitBtnTextDisabled: {
+    color: "#64748B",
+  },
   skipBtn: {
-    marginTop: 10,
+    marginTop: 8,
     paddingVertical: 8,
     alignItems: "center",
   },
