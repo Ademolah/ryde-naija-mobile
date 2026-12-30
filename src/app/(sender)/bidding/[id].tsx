@@ -11,7 +11,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, Clock, Star } from "lucide-react-native";
 import { api } from "@/lib/api";
 import { formatCourierVehicleSummary } from "@/lib/auth-routing";
@@ -618,10 +618,55 @@ export default function BiddingScreen() {
   }, [deliveryId, trackingParam, router]);
 
   const navigatedToTrackRef = useRef(false);
+  const trackingCodeRef = useRef<string | undefined>(trackingParam);
+
+  useEffect(() => {
+    trackingCodeRef.current = delivery?.trackingCode ?? trackingParam;
+  }, [delivery?.trackingCode, trackingParam]);
+
+  // Reset navigation lock and stale state when reusing screen for a new delivery
+  useEffect(() => {
+    navigatedToTrackRef.current = false;
+    setBids([]);
+    setHadExpiredBid(false);
+    setNearbyCouriers([]);
+    setAcceptingId(null);
+  }, [deliveryId]);
 
   useEffect(() => {
     void loadDelivery();
   }, [loadDelivery]);
+
+  // Safety net: keep checking delivery status while focused & foregrounded
+  useFocusEffect(
+    useCallback(() => {
+      if (!deliveryId) return;
+      navigatedToTrackRef.current = false;
+      void loadDelivery();
+
+      let appActive =
+        AppState.currentState !== "background" &&
+        AppState.currentState !== "inactive";
+
+      const poll = setInterval(() => {
+        if (appActive && !navigatedToTrackRef.current) {
+          void loadDelivery();
+        }
+      }, 3500);
+
+      const sub = AppState.addEventListener("change", (nextState) => {
+        appActive = nextState === "active";
+        if (appActive && !navigatedToTrackRef.current) {
+          void loadDelivery();
+        }
+      });
+
+      return () => {
+        clearInterval(poll);
+        sub.remove();
+      };
+    }, [deliveryId, loadDelivery])
+  );
 
   const pickupLat = delivery?.pickup?.lat;
   const pickupLng = delivery?.pickup?.lng;
@@ -785,7 +830,7 @@ export default function BiddingScreen() {
         pathname: "/(sender)/track/[id]",
         params: {
           id: deliveryId,
-          trackingCode: trackingParam ?? delivery?.trackingCode ?? "",
+          trackingCode: trackingCodeRef.current ?? "",
           ...(payload.pickupPin ? { pickupPin: payload.pickupPin } : {}),
           ...(payload.riderName ? { riderName: payload.riderName } : {}),
           ...(typeof payload.riderRating === "number" &&
@@ -834,7 +879,7 @@ export default function BiddingScreen() {
           pathname: "/(sender)/track/[id]",
           params: {
             id: deliveryId,
-            trackingCode: trackingParam ?? delivery?.trackingCode ?? "",
+            trackingCode: trackingCodeRef.current ?? "",
           },
         });
       } else if (payload.status === "CANCELLED") {
@@ -880,7 +925,7 @@ export default function BiddingScreen() {
         socketRef.off("delivery:cancelled", onCancelled);
       }
     };
-  }, [deliveryId, trackingParam, delivery?.trackingCode, loadDelivery, router]);
+  }, [deliveryId, loadDelivery, router]);
 
   const handleExpireBid = useCallback((bidId: string) => {
     if (!bidsRef.current.some((b) => b.bidId === bidId)) return;
@@ -889,7 +934,7 @@ export default function BiddingScreen() {
   }, []);
 
   const handleAccept = async (bidId: string) => {
-    if (!deliveryId || cancelling) return;
+    if (!deliveryId || cancelling || acceptingId !== null) return;
     const acceptedBid = bidsRef.current.find((b) => b.bidId === bidId);
     setAcceptingId(bidId);
     try {
@@ -959,6 +1004,13 @@ export default function BiddingScreen() {
         );
         void loadDelivery();
         return;
+      } else if (status === 409 || !status || status >= 500) {
+        // Assignment may have committed before an error/timeout — re-sync immediately
+        void loadDelivery();
+      }
+
+      if (__DEV__) {
+        console.warn("[BIDDING] accept error:", { status, code, err });
       }
 
       toast.error(

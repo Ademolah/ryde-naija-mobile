@@ -23,6 +23,7 @@ import {
   ArrowLeft,
   Camera,
   CheckCircle2,
+  ChevronRight,
   CreditCard,
   MapPin,
   Navigation,
@@ -71,6 +72,7 @@ interface DeliveryDetails {
   dropoff?: Coordinate;
   pickupAddress?: string;
   dropoffAddress?: string;
+  senderName?: string;
   recipientName?: string;
   recipientPhone?: string;
   paymentMethod: PaymentMethod;
@@ -110,6 +112,13 @@ function parseAmount(value: unknown, fallback = 0): number {
   if (value === null || value === undefined || value === "") return fallback;
   const num = Number(value);
   return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
+
+function getSenderInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "SD";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
 function formatNgn(amount: number): string {
@@ -388,6 +397,16 @@ function mapRowToDetails(
     dropoffAddress: (row.dropoff_address ??
       row.dropoffAddress ??
       prev?.dropoffAddress) as string | undefined,
+    senderName: (() => {
+      const direct = row.sender_name ?? row.senderName;
+      if (typeof direct === "string" && direct.trim()) return direct.trim();
+      const nested = row.sender as { full_name?: unknown; name?: unknown } | undefined;
+      const nestedName = nested?.full_name ?? nested?.name;
+      if (typeof nestedName === "string" && nestedName.trim()) {
+        return nestedName.trim();
+      }
+      return prev?.senderName;
+    })(),
     recipientName: (row.recipient_name ??
       row.recipientName ??
       prev?.recipientName) as string | undefined,
@@ -462,6 +481,70 @@ export default function ActiveTripScreen() {
   );
   const amountDueNgn = useMemo(() => getAmountDueNgn(delivery), [delivery]);
   const isDisputed = delivery?.paymentStatus === "DISPUTED";
+  const isTripOngoing =
+    Boolean(delivery) &&
+    !["DELIVERED", "CANCELLED"].includes(
+      String(delivery?.status ?? "").toUpperCase()
+    );
+  const senderDisplayName = delivery?.senderName?.trim() || undefined;
+  const showSenderBadge = isTripOngoing && Boolean(senderDisplayName);
+
+  const fetchedSenderForRef = useRef<string | null>(null);
+  const deliveryStatus = delivery?.status;
+
+  useEffect(() => {
+    if (!deliveryId || !deliveryStatus) return;
+    const statusUpper = deliveryStatus.toUpperCase();
+    if (statusUpper === "DELIVERED" || statusUpper === "CANCELLED") {
+      fetchedSenderForRef.current = null;
+      setDelivery((prev) =>
+        prev?.senderName ? { ...prev, senderName: undefined } : prev
+      );
+      return;
+    }
+    if (fetchedSenderForRef.current === deliveryId) return;
+
+    let active = true;
+    let resolved = false;
+    fetchedSenderForRef.current = deliveryId;
+
+    api
+      .get("/dispatch/deliveries/" + deliveryId + "/sender")
+      .then((res) => {
+        resolved = true;
+        if (!active) return;
+        const payload = res?.data?.data as
+          | { senderName?: string | null; isOngoing?: boolean }
+          | undefined;
+        if (payload?.isOngoing === false) {
+          setDelivery((prev) =>
+            prev?.senderName ? { ...prev, senderName: undefined } : prev
+          );
+          return;
+        }
+        const cleanName =
+          typeof payload?.senderName === "string" && payload.senderName.trim()
+            ? payload.senderName.trim()
+            : undefined;
+        if (cleanName) {
+          setDelivery((prev) =>
+            prev ? { ...prev, senderName: cleanName } : prev
+          );
+        }
+      })
+      .catch(() => {
+        if (fetchedSenderForRef.current === deliveryId) {
+          fetchedSenderForRef.current = null;
+        }
+      });
+
+    return () => {
+      active = false;
+      if (!resolved && fetchedSenderForRef.current === deliveryId) {
+        fetchedSenderForRef.current = null;
+      }
+    };
+  }, [deliveryId, deliveryStatus]);
 
   const refreshDeliveryFromDb = useCallback(async () => {
     if (!deliveryId) return null;
@@ -1185,7 +1268,17 @@ export default function ActiveTripScreen() {
         >
           <View style={styles.sheetHandle} />
 
-          <Text style={styles.sheetEyebrow}>Drop-off point</Text>
+          <View style={styles.darkEyebrowRow}>
+            <Text style={styles.sheetEyebrow}>Drop-off point</Text>
+            {showSenderBadge && senderDisplayName ? (
+              <View style={styles.darkSenderPill}>
+                <Text style={styles.darkSenderPillLabel}>Sender</Text>
+                <Text style={styles.darkSenderPillName} numberOfLines={1}>
+                  {senderDisplayName}
+                </Text>
+              </View>
+            ) : null}
+          </View>
           <Text style={styles.sheetAddress} numberOfLines={2}>
             {delivery?.dropoffAddress ?? "Proceed to the drop-off location"}
           </Text>
@@ -1305,27 +1398,13 @@ export default function ActiveTripScreen() {
             </Text>
           </Pressable>
 
-          <View className="flex-row items-center gap-2">
-            {stage === "pickup" && (delivery?.pickup || delivery?.pickupAddress) ? (
-              <Pressable
-                onPress={() => void handleOpenNavigation()}
-                className="flex-row items-center gap-1.5 px-3 py-1.5 rounded-full border border-surface-border bg-surface-subtle"
-              >
-                <Navigation size={13} color="#0B0F19" strokeWidth={2.2} />
-                <Text className="font-semibold text-xs text-obsidian">
-                  Navigate to pickup
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {deliveryId ? (
-              <ChatActionButton
-                deliveryId={deliveryId}
-                role="RIDER"
-                variant="light"
-              />
-            ) : null}
-          </View>
+          {deliveryId ? (
+            <ChatActionButton
+              deliveryId={deliveryId}
+              role="RIDER"
+              variant="light"
+            />
+          ) : null}
         </View>
 
         <Text className="font-bold text-2xl tracking-tight text-obsidian">
@@ -1337,15 +1416,55 @@ export default function ActiveTripScreen() {
             : "Verify payment first, then collect the recipient's 4-digit delivery code and handover photo."}
         </Text>
 
-        {stage === "pickup" && delivery?.pickupAddress ? (
-          <View className="flex-row items-center gap-2.5 p-3.5 rounded-xl bg-surface-subtle border border-surface-border mb-5">
-            <MapPin size={15} color="#059669" />
-            <Text
-              numberOfLines={2}
-              className="font-medium text-xs text-obsidian flex-1 leading-4"
+        {showSenderBadge && senderDisplayName ? (
+          <View style={styles.lightSenderCard}>
+            <View style={styles.lightSenderAvatar}>
+              <Text style={styles.lightSenderInitials}>
+                {getSenderInitials(senderDisplayName)}
+              </Text>
+            </View>
+            <View style={styles.lightSenderMeta}>
+              <Text style={styles.lightSenderEyebrow}>Sender</Text>
+              <Text style={styles.lightSenderName} numberOfLines={1}>
+                {senderDisplayName}
+              </Text>
+            </View>
+            <View style={styles.ongoingTag}>
+              <View style={styles.ongoingTagDot} />
+              <Text style={styles.ongoingTagText}>Active</Text>
+            </View>
+          </View>
+        ) : null}
+
+        {stage === "pickup" && (delivery?.pickup || delivery?.pickupAddress) ? (
+          <View style={styles.pickupCard}>
+            <View style={styles.pickupAddressRow}>
+              <View style={styles.pickupPinWrap}>
+                <MapPin size={17} color="#059669" strokeWidth={2.3} />
+              </View>
+              <View style={styles.pickupAddressMeta}>
+                <Text style={styles.pickupEyebrow}>Pickup location</Text>
+                <Text style={styles.pickupAddressText} numberOfLines={2}>
+                  {delivery.pickupAddress ?? "Open maps for pickup pin"}
+                </Text>
+              </View>
+            </View>
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Navigate to pickup"
+              onPress={() => void handleOpenNavigation()}
+              android_ripple={{ color: "rgba(255,255,255,0.2)" }}
+              style={styles.pickupNavPressable}
             >
-              {delivery.pickupAddress}
-            </Text>
+              <View style={styles.pickupNavBtnInner}>
+                <View style={styles.pickupNavBtnLeft}>
+                  <Navigation size={17} color="#FFFFFF" strokeWidth={2.4} />
+                  <Text style={styles.pickupNavBtnText}>Navigate to pickup</Text>
+                </View>
+                <ChevronRight size={18} color="#D1FAE5" strokeWidth={2.4} />
+              </View>
+            </Pressable>
           </View>
         ) : null}
 
@@ -1851,5 +1970,167 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontSize: 14,
     fontWeight: "700",
+  },
+  darkEyebrowRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  darkSenderPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    maxWidth: "62%",
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: "rgba(16, 185, 129, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(16, 185, 129, 0.28)",
+  },
+  darkSenderPillLabel: {
+    color: "#6EE7B7",
+    fontSize: 10,
+    fontWeight: "700",
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+  },
+  darkSenderPillName: {
+    color: "#FFFFFF",
+    fontSize: 11.5,
+    fontWeight: "600",
+    flexShrink: 1,
+  },
+  lightSenderCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 16,
+    backgroundColor: "#FFFFFF",
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
+    marginBottom: 12,
+  },
+  lightSenderAvatar: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: "#0B0F19",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  lightSenderInitials: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "700",
+    letterSpacing: 0.4,
+  },
+  lightSenderMeta: {
+    flex: 1,
+    minWidth: 0,
+  },
+  lightSenderEyebrow: {
+    color: "#6B7280",
+    fontSize: 10.5,
+    fontWeight: "600",
+    textTransform: "uppercase",
+    letterSpacing: 0.6,
+  },
+  lightSenderName: {
+    color: "#0B0F19",
+    fontSize: 15,
+    fontWeight: "700",
+    marginTop: 1,
+  },
+  ongoingTag: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
+  },
+  ongoingTagDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "#059669",
+  },
+  ongoingTagText: {
+    color: "#047857",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  pickupCard: {
+    padding: 14,
+    borderRadius: 18,
+    backgroundColor: "#F9FAFB",
+    borderWidth: 1,
+    borderColor: "#E5E7EB",
+    marginBottom: 20,
+    gap: 12,
+  },
+  pickupAddressRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  pickupPinWrap: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: "#ECFDF5",
+    borderWidth: 1,
+    borderColor: "#A7F3D0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pickupAddressMeta: {
+    flex: 1,
+    minWidth: 0,
+  },
+  pickupEyebrow: {
+    color: "#6B7280",
+    fontSize: 10.5,
+    fontWeight: "600",
+    textTransform: "uppercase",
+    letterSpacing: 0.6,
+  },
+  pickupAddressText: {
+    color: "#0B0F19",
+    fontSize: 14,
+    fontWeight: "600",
+    lineHeight: 19,
+    marginTop: 1,
+  },
+  pickupNavPressable: {
+    borderRadius: 13,
+    overflow: "hidden",
+  },
+  pickupNavBtnInner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    height: 48,
+    paddingHorizontal: 16,
+    borderRadius: 13,
+    backgroundColor: "#059669",
+  },
+  pickupNavBtnLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+  },
+  pickupNavBtnText: {
+    color: "#FFFFFF",
+    fontSize: 15,
+    fontWeight: "700",
+    letterSpacing: -0.1,
   },
 });
