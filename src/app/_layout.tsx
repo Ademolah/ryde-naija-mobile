@@ -18,7 +18,7 @@ import {
 } from "@/lib/notifications";
 import { useNotificationRouting } from "@/hooks/useNotificationRouting";
 
-const MIN_SPLASH_MS = 1800;
+const MIN_SPLASH_MS = 400;
 
 configureNotificationHandler();
 

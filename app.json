@@ -39,7 +39,11 @@
         {
           "backgroundColor": "#0B0F19",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 120
+          "imageWidth": 180,
+          "dark": {
+            "backgroundColor": "#0B0F19",
+            "image": "./assets/images/splash-icon.png"
+          }
         }
       ],
       "expo-font",

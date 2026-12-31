@@ -5,7 +5,7 @@ import Constants from "expo-constants";
 import { api } from "@/lib/api";
 import { useChatStore } from "@/store/chat.store";
 
-export const RIDE_REQUEST_CHANNEL_ID = "ride-requests-v1";
+export const RIDE_REQUEST_CHANNEL_ID = "ride-requests-v2";
 export const RIDE_REQUEST_SOUND = "ride_request.wav";
 export const DISPATCH_CHANNEL_ID = "dispatch-alerts-v2";
 export const CHAT_CHANNEL_ID = "chat-messages";
@@ -45,6 +45,7 @@ let handlerConfigured = false;
 export function configureNotificationHandler(): void {
   if (handlerConfigured) return;
   handlerConfigured = true;
+  void ensureAndroidChannels();
 
   Notifications.setNotificationHandler({
     handleNotification: async (notification) => {
@@ -84,6 +85,7 @@ async function ensureAndroidChannels(): Promise<void> {
   if (Platform.OS !== "android") return;
 
   try {
+    await Notifications.deleteNotificationChannelAsync("ride-requests-v1").catch(() => {});
     await Notifications.setNotificationChannelAsync(RIDE_REQUEST_CHANNEL_ID, {
       name: "New Ride Requests",
       description: "Urgent alerts for nearby delivery requests",
@@ -97,7 +99,7 @@ async function ensureAndroidChannels(): Promise<void> {
       showBadge: true,
     });
   } catch (err) {
-    console.warn("[PUSH] Failed to set ride-requests-v1 channel:", err);
+    console.warn("[PUSH] Failed to set ride-requests-v2 channel:", err);
   }
 
   try {
