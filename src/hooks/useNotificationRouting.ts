@@ -4,6 +4,7 @@ import * as Notifications from "expo-notifications";
 import { resolveNotificationRoute } from "@/lib/notifications";
 import { useAuthStore } from "@/store/auth.store";
 import { useChatStore } from "@/store/chat.store";
+import { usePendingNotificationStore } from "@/store/pending-notification.store";
 
 export function useNotificationRouting(isReady: boolean): void {
   const router = useRouter();
@@ -15,6 +16,7 @@ export function useNotificationRouting(isReady: boolean): void {
   useEffect(() => {
     if (!userId) {
       useChatStore.getState().reset();
+      usePendingNotificationStore.getState().clearPendingRequestDeliveryId();
       handledIdsRef.current.clear();
     }
   }, [userId]);
@@ -46,6 +48,23 @@ export function useNotificationRouting(isReady: boolean): void {
         typeof rawData.deliveryId === "string" &&
         activeChatId === rawData.deliveryId
       ) {
+        return;
+      }
+
+      if (rawData?.type === "NEW_REQUEST") {
+        const targetDeliveryId =
+          typeof target.params.deliveryId === "string"
+            ? target.params.deliveryId
+            : null;
+        if (targetDeliveryId) {
+          usePendingNotificationStore
+            .getState()
+            .setPendingRequestDeliveryId(targetDeliveryId);
+        }
+        router.navigate({
+          pathname: target.pathname,
+          params: target.params,
+        } as never);
         return;
       }
 

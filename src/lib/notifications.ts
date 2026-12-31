@@ -5,9 +5,16 @@ import Constants from "expo-constants";
 import { api } from "@/lib/api";
 import { useChatStore } from "@/store/chat.store";
 
+export const RIDE_REQUEST_CHANNEL_ID = "ride-requests-v1";
+export const RIDE_REQUEST_SOUND = "ride_request.wav";
 export const DISPATCH_CHANNEL_ID = "dispatch-alerts-v2";
 export const CHAT_CHANNEL_ID = "chat-messages";
 
+// ~9.6s rhythmic pulse pattern for closed-app rider dispatch alerts
+const RIDE_REQUEST_VIBRATION_PATTERN = [
+  0, 600, 300, 600, 300, 600, 300, 600, 300, 600, 300, 600, 300, 600, 300, 600,
+  300, 600, 300, 600, 300, 600,
+];
 // Matches Android double-buzz pattern in src/lib/offer-buzz.ts
 const DISPATCH_VIBRATION_PATTERN = [0, 250, 120, 250];
 
@@ -75,6 +82,23 @@ export function configureNotificationHandler(): void {
 
 async function ensureAndroidChannels(): Promise<void> {
   if (Platform.OS !== "android") return;
+
+  try {
+    await Notifications.setNotificationChannelAsync(RIDE_REQUEST_CHANNEL_ID, {
+      name: "New Ride Requests",
+      description: "Urgent alerts for nearby delivery requests",
+      importance: Notifications.AndroidImportance.MAX,
+      sound: RIDE_REQUEST_SOUND,
+      enableVibrate: true,
+      vibrationPattern: RIDE_REQUEST_VIBRATION_PATTERN,
+      enableLights: true,
+      lightColor: "#059669",
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      showBadge: true,
+    });
+  } catch (err) {
+    console.warn("[PUSH] Failed to set ride-requests-v1 channel:", err);
+  }
 
   try {
     await Notifications.setNotificationChannelAsync(DISPATCH_CHANNEL_ID, {
@@ -159,7 +183,12 @@ export function resolveNotificationRoute(
       return null;
     }
     case "NEW_REQUEST":
-      return isRider ? { pathname: RIDER_RADAR_PATHNAME, params: {} } : null;
+      return isRider
+        ? {
+            pathname: RIDER_RADAR_PATHNAME,
+            params: hasValidId && deliveryId ? { deliveryId } : {},
+          }
+        : null;
     case "DELIVERY_ASSIGNED":
       return isRider && hasValidId && deliveryId
         ? { pathname: RIDER_ACTIVE_TRIP_PATHNAME, params: { id: deliveryId } }

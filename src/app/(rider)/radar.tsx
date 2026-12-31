@@ -8,7 +8,9 @@ import {
   PanResponder,
   Pressable,
   RefreshControl,
+  ActivityIndicator,
   ScrollView,
+  type ScrollViewInstance,
   StatusBar,
   StyleSheet,
   Switch,
@@ -16,7 +18,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Location from "expo-location";
 import {
   ChevronDown,
@@ -40,6 +42,7 @@ import {
   resetOfferBuzzCache,
 } from "@/lib/offer-buzz";
 import { useAuthStore } from "@/store/auth.store";
+import { usePendingNotificationStore } from "@/store/pending-notification.store";
 import { Button } from "@/components/ui/Button";
 import { AccountMenuSheet } from "@/components/settings/AccountMenuSheet";
 import { getInitials } from "@/components/settings/SettingsPrimitives";
@@ -495,6 +498,21 @@ function CountdownProgressBar({
 
 export default function RiderRadarScreen() {
   const router = useRouter();
+  const { deliveryId: routeDeliveryIdParam } = useLocalSearchParams<{
+    deliveryId?: string | string[];
+  }>();
+  const routeDeliveryId = Array.isArray(routeDeliveryIdParam)
+    ? routeDeliveryIdParam[0]
+    : routeDeliveryIdParam;
+  const pendingRequestDeliveryId = usePendingNotificationStore(
+    (s) => s.pendingRequestDeliveryId
+  );
+  const pendingRequestNonce = usePendingNotificationStore(
+    (s) => s.pendingRequestNonce
+  );
+  const clearPendingRequestDeliveryId = usePendingNotificationStore(
+    (s) => s.clearPendingRequestDeliveryId
+  );
   const user = useAuthStore((s) => s.user);
   const fetchMe = useAuthStore((s) => s.fetchMe);
   const signOut = useAuthStore((s) => s.signOut);
@@ -524,6 +542,12 @@ export default function RiderRadarScreen() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = useState<string | null>(null);
   const navigatedDeliveryIdsRef = useRef<Set<string>>(new Set());
+  const [focusedDeliveryId, setFocusedDeliveryId] = useState<string | null>(null);
+  const [isLoadingTargetRequest, setIsLoadingTargetRequest] = useState(false);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const mountedRef = useRef(true);
+  const lastHandledNonceRef = useRef(0);
+  const lastHandledDeliveryIdRef = useRef<string | null>(null);
 
   // Enforce NIN + vehicle onboarding before accessing dispatch radar
   useEffect(() => {
@@ -542,6 +566,95 @@ export default function RiderRadarScreen() {
       setIsOnline(false);
     }
   }, [isApproved, isOnline]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isApproved) return;
+
+    let targetDeliveryId: string | null = null;
+    if (pendingRequestDeliveryId && pendingRequestNonce !== lastHandledNonceRef.current) {
+      targetDeliveryId = pendingRequestDeliveryId;
+      lastHandledNonceRef.current = pendingRequestNonce;
+      lastHandledDeliveryIdRef.current = targetDeliveryId;
+      clearPendingRequestDeliveryId(targetDeliveryId);
+      if (routeDeliveryId) {
+        router.setParams({ deliveryId: undefined } as never);
+      }
+    } else if (
+      !pendingRequestDeliveryId &&
+      routeDeliveryId &&
+      routeDeliveryId !== lastHandledDeliveryIdRef.current
+    ) {
+      targetDeliveryId = routeDeliveryId;
+      lastHandledDeliveryIdRef.current = targetDeliveryId;
+      router.setParams({ deliveryId: undefined } as never);
+    }
+
+    if (!targetDeliveryId) return;
+
+    setFocusedDeliveryId(targetDeliveryId);
+    setIsLoadingTargetRequest(true);
+    scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+
+    void (async () => {
+      try {
+        const res = await api.get(`/dispatch/deliveries/${targetDeliveryId}/request`);
+        if (!mountedRef.current) return;
+        const raw = (
+          res as { data?: { data?: DeliveryRequest } | DeliveryRequest }
+        )?.data;
+        const candidate =
+          raw && typeof raw === "object" && "data" in raw
+            ? raw.data
+            : (raw as DeliveryRequest | undefined);
+
+        if (!candidate?.deliveryId) {
+          toast.info(
+            "Request no longer available",
+            "This delivery may have been taken or cancelled."
+          );
+          return;
+        }
+
+        setRequests((prev) => [
+          candidate,
+          ...prev.filter((r) => r.deliveryId !== candidate.deliveryId),
+        ]);
+        scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+      } catch (err: unknown) {
+        if (!mountedRef.current) return;
+        const status = (err as { response?: { status?: number } })?.response?.status;
+        if (status === 404 || status === 409 || status === 410) {
+          toast.info(
+            "Request no longer available",
+            extractErrorMessage(err, "This delivery was already taken or cancelled.")
+          );
+        } else {
+          toast.error(
+            "Could not load request",
+            extractErrorMessage(err, "Check your connection and try again.")
+          );
+        }
+      } finally {
+        if (mountedRef.current) {
+          setIsLoadingTargetRequest(false);
+        }
+      }
+    })();
+  }, [
+    isApproved,
+    pendingRequestDeliveryId,
+    pendingRequestNonce,
+    routeDeliveryId,
+    clearPendingRequestDeliveryId,
+    router,
+  ]);
 
   useEffect(() => {
     if (!vehicleClass) return;
@@ -939,6 +1052,7 @@ export default function RiderRadarScreen() {
     <SafeAreaView className="flex-1 bg-surface">
       <StatusBar barStyle="dark-content" />
       <ScrollView
+        ref={scrollViewRef}
         scrollEnabled={!isSliding}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -1055,7 +1169,17 @@ export default function RiderRadarScreen() {
         </View>
 
         {/* Job Feed */}
-        {requests.length === 0 ? (
+        {requests.length === 0 && isLoadingTargetRequest ? (
+          <View className="rounded-2xl border border-surface-border bg-surface-subtle p-8 items-center">
+            <ActivityIndicator size="small" color="#059669" />
+            <Text className="font-semibold text-sm text-obsidian mt-3">
+              Loading delivery request...
+            </Text>
+            <Text className="font-sans text-xs text-slate-secondary text-center mt-1 leading-5">
+              Checking if this order is still available for offers.
+            </Text>
+          </View>
+        ) : requests.length === 0 ? (
           <View className="rounded-2xl border border-surface-border bg-surface-subtle p-8 items-center">
             <Navigation size={20} color="#64748B" strokeWidth={1.8} />
             <Text className="font-semibold text-sm text-obsidian mt-3">
@@ -1085,12 +1209,13 @@ export default function RiderRadarScreen() {
                 req.fairbandCeiling
               );
               const draftDelta = Math.round(draftOffer - req.senderOfferFee);
+              const isFocused = focusedDeliveryId === req.deliveryId;
 
               return (
                 <View
                   key={req.deliveryId}
                   className="p-4 rounded-2xl border border-surface-border bg-surface"
-                  style={styles.cardShadow}
+                  style={isFocused ? [styles.cardShadow, styles.focusedCard] : styles.cardShadow}
                 >
                   <View className="flex-row items-start justify-between mb-3">
                     <View className="flex-1 pr-3">
@@ -1109,6 +1234,13 @@ export default function RiderRadarScreen() {
                           <View className="px-2 py-0.5 rounded-full bg-emerald-light">
                             <Text className="font-semibold text-[10px] text-emerald-dark">
                               POD
+                            </Text>
+                          </View>
+                        ) : null}
+                        {isFocused ? (
+                          <View className="px-2 py-0.5 rounded-full bg-emerald-light">
+                            <Text className="font-semibold text-[10px] text-emerald-dark">
+                              FROM ALERT
                             </Text>
                           </View>
                         ) : null}
@@ -1367,6 +1499,10 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.05,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
+  },
+  focusedCard: {
+    borderColor: "#059669",
+    borderWidth: 2,
   },
   tabularText: {
     fontVariant: ["tabular-nums"],

@@ -593,9 +593,11 @@ export default function LoginScreen() {
           toast.warning("Please wait", error.message);
           return;
         }
-        if (msg.includes("network") || msg.includes("fetch")) {
-          throw error;
-        }
+        toast.error(
+          "Could not send code",
+          error.message || "Could not send a password reset code right now."
+        );
+        return;
       }
 
       setRecoveryEmail(cleanEmail);
@@ -677,9 +679,11 @@ export default function LoginScreen() {
           toast.warning("Please wait", error.message);
           return;
         }
-        if (msg.includes("network") || msg.includes("fetch")) {
-          throw error;
-        }
+        toast.error(
+          "Could not send code",
+          error.message || "Could not send a password reset code right now."
+        );
+        return;
       }
 
       setRecoveryOtp("");
