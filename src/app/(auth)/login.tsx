@@ -1024,6 +1024,320 @@ export default function LoginScreen() {
     );
   }
 
+  if (mode === "forgot-email") {
+    return (
+      <SafeAreaView className="flex-1 bg-surface">
+        <KeyboardAvoidingView behavior="padding" className="flex-1">
+          <ScrollView
+            contentContainerStyle={{ flexGrow: 1, paddingBottom: 32 }}
+            keyboardShouldPersistTaps="handled"
+            className="px-6 py-4"
+          >
+            <Pressable
+              onPress={handleBack}
+              className="w-10 h-10 rounded-full bg-surface-subtle border border-surface-border items-center justify-center mb-6"
+            >
+              <ArrowLeft size={18} color="#0B0F19" />
+            </Pressable>
+
+            <Animated.View
+              entering={FadeInDown.duration(400)}
+              className="gap-3 mb-8"
+            >
+              <View className="w-12 h-12 rounded-2xl bg-surface-subtle border border-surface-border items-center justify-center mb-1">
+                <Mail size={22} color="#0B0F19" strokeWidth={1.9} />
+              </View>
+              <Text className="font-bold text-3xl tracking-tight text-obsidian">
+                Reset your password
+              </Text>
+              <Text className="font-sans text-[15px] text-slate-secondary leading-6">
+                Enter the email address linked to your Senddly account and we will send you a {OTP_LENGTH}-digit reset code.
+              </Text>
+            </Animated.View>
+
+            <Animated.View
+              entering={FadeInDown.duration(400).delay(80)}
+              className="gap-2 mb-6"
+            >
+              <Text className="font-medium text-sm text-obsidian">
+                Email address
+              </Text>
+              <TextInput
+                value={recoveryEmail}
+                onChangeText={setRecoveryEmail}
+                placeholder="you@example.com"
+                placeholderTextColor="#94A3B8"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="email"
+                textContentType="emailAddress"
+                returnKeyType="send"
+                onSubmitEditing={() => void handleRequestRecoveryOtp()}
+                className="h-12 px-4 rounded-xl bg-surface-subtle border border-surface-border font-sans text-[15px] text-obsidian"
+              />
+            </Animated.View>
+
+            <Button
+              label="Send reset code"
+              loading={loading}
+              onPress={() => void handleRequestRecoveryOtp()}
+              rightIcon={<ArrowRight size={18} color="#FFFFFF" strokeWidth={2.2} />}
+            />
+
+            <Pressable onPress={handleBack} hitSlop={8} className="self-center mt-6">
+              <Text className="font-medium text-sm text-slate-secondary">
+                Back to sign in
+              </Text>
+            </Pressable>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    );
+  }
+
+  if (mode === "forgot-otp") {
+    const digits = Array.from({ length: OTP_LENGTH }, (_, i) => recoveryOtp[i] ?? "");
+    const activeIndex = Math.min(recoveryOtp.length, OTP_LENGTH - 1);
+
+    return (
+      <SafeAreaView className="flex-1 bg-surface">
+        <KeyboardAvoidingView behavior="padding" className="flex-1">
+          <ScrollView
+            contentContainerStyle={{ flexGrow: 1, paddingBottom: 32 }}
+            keyboardShouldPersistTaps="handled"
+            className="px-6 py-4"
+          >
+            <Pressable
+              onPress={handleBack}
+              className="w-10 h-10 rounded-full bg-surface-subtle border border-surface-border items-center justify-center mb-6"
+            >
+              <ArrowLeft size={18} color="#0B0F19" />
+            </Pressable>
+
+            <Animated.View
+              entering={FadeInDown.duration(400)}
+              className="gap-3 mb-8"
+            >
+              <View className="w-12 h-12 rounded-2xl bg-surface-subtle border border-surface-border items-center justify-center mb-1">
+                <Mail size={22} color="#0B0F19" strokeWidth={1.9} />
+              </View>
+              <Text className="font-bold text-3xl tracking-tight text-obsidian">
+                Enter reset code
+              </Text>
+              <Text className="font-sans text-[15px] text-slate-secondary leading-6">
+                Type the {OTP_LENGTH}-digit code sent to{" "}
+                <Text className="font-semibold text-obsidian">
+                  {recoveryEmail}
+                </Text>
+                .
+              </Text>
+            </Animated.View>
+
+            <Animated.View
+              entering={FadeInDown.duration(400).delay(80)}
+              className="mb-6"
+            >
+              <Pressable
+                onPress={() => recoveryOtpInputRef.current?.focus()}
+                className="relative"
+              >
+                <View className="flex-row justify-between gap-2">
+                  {digits.map((digit, index) => {
+                    const isFocused = index === activeIndex && recoveryOtp.length < OTP_LENGTH;
+                    const hasValue = digit.length > 0;
+                    return (
+                      <View
+                        key={index}
+                        className={`flex-1 h-14 rounded-xl items-center justify-center border ${
+                          isFocused
+                            ? "bg-surface border-obsidian"
+                            : hasValue
+                            ? "bg-surface border-surface-border"
+                            : "bg-surface-subtle border-surface-border"
+                        }`}
+                      >
+                        <Text className="font-bold text-xl text-obsidian">
+                          {digit}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+
+                <TextInput
+                  ref={recoveryOtpInputRef}
+                  value={recoveryOtp}
+                  onChangeText={handleRecoveryOtpChange}
+                  keyboardType="number-pad"
+                  textContentType="oneTimeCode"
+                  autoComplete="one-time-code"
+                  maxLength={OTP_LENGTH}
+                  caretHidden
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    opacity: 0.015,
+                    color: "transparent",
+                    backgroundColor: "transparent",
+                  }}
+                />
+              </Pressable>
+
+              <Text className="font-sans text-xs text-slate-secondary mt-3">
+                You can paste the full {OTP_LENGTH}-digit code from your email. Check spam if it does not arrive within a minute.
+              </Text>
+            </Animated.View>
+
+            <Button
+              label="Verify code"
+              loading={loading}
+              onPress={() => void handleVerifyRecoveryOtp()}
+              rightIcon={<ArrowRight size={18} color="#FFFFFF" strokeWidth={2.2} />}
+            />
+
+            <View className="flex-row items-center justify-between mt-6 pt-4 border-t border-surface-border">
+              <Pressable onPress={handleBack} hitSlop={8}>
+                <Text className="font-medium text-sm text-slate-secondary">
+                  Change email
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => void handleResendRecoveryOtp()}
+                disabled={recoveryCooldown > 0 || recoveryResending}
+                hitSlop={8}
+                className="flex-row items-center gap-1.5"
+              >
+                <RefreshCw
+                  size={14}
+                  color={recoveryCooldown > 0 || recoveryResending ? "#94A3B8" : "#0B0F19"}
+                />
+                <Text
+                  className={`font-semibold text-sm ${
+                    recoveryCooldown > 0 || recoveryResending
+                      ? "text-slate-secondary"
+                      : "text-obsidian"
+                  }`}
+                >
+                  {recoveryResending
+                    ? "Sending..."
+                    : recoveryCooldown > 0
+                    ? `Resend in ${recoveryCooldown}s`
+                    : "Resend code"}
+                </Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    );
+  }
+
+  if (mode === "reset-password") {
+    return (
+      <SafeAreaView className="flex-1 bg-surface">
+        <KeyboardAvoidingView behavior="padding" className="flex-1">
+          <ScrollView
+            contentContainerStyle={{ flexGrow: 1, paddingBottom: 32 }}
+            keyboardShouldPersistTaps="handled"
+            className="px-6 py-4"
+          >
+            <Pressable
+              onPress={handleBack}
+              className="w-10 h-10 rounded-full bg-surface-subtle border border-surface-border items-center justify-center mb-6"
+            >
+              <ArrowLeft size={18} color="#0B0F19" />
+            </Pressable>
+
+            <Animated.View
+              entering={FadeInDown.duration(400)}
+              className="gap-3 mb-8"
+            >
+              <Text className="font-bold text-3xl tracking-tight text-obsidian">
+                Create new password
+              </Text>
+              <Text className="font-sans text-[15px] text-slate-secondary leading-6">
+                Choose a new password with at least {RECOVERY_MIN_PASSWORD_LENGTH} characters.
+              </Text>
+            </Animated.View>
+
+            <Animated.View
+              entering={FadeInDown.duration(400).delay(80)}
+              className="gap-4 mb-6"
+            >
+              <View className="gap-2">
+                <Text className="font-medium text-sm text-obsidian">
+                  New password
+                </Text>
+                <View className="flex-row items-center h-12 px-4 rounded-xl bg-surface-subtle border border-surface-border">
+                  <TextInput
+                    value={newPassword}
+                    onChangeText={setNewPassword}
+                    placeholder="Enter new password"
+                    placeholderTextColor="#94A3B8"
+                    secureTextEntry={!showNewPassword}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    textContentType="newPassword"
+                    className="flex-1 font-sans text-[15px] text-obsidian"
+                  />
+                  <Pressable
+                    onPress={() => setShowNewPassword((prev) => !prev)}
+                    hitSlop={8}
+                  >
+                    <Text className="font-semibold text-xs text-slate-secondary">
+                      {showNewPassword ? "Hide" : "Show"}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              <View className="gap-2">
+                <Text className="font-medium text-sm text-obsidian">
+                  Confirm new password
+                </Text>
+                <View className="flex-row items-center h-12 px-4 rounded-xl bg-surface-subtle border border-surface-border">
+                  <TextInput
+                    value={confirmNewPassword}
+                    onChangeText={setConfirmNewPassword}
+                    placeholder="Re-enter new password"
+                    placeholderTextColor="#94A3B8"
+                    secureTextEntry={!showConfirmNewPassword}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    textContentType="newPassword"
+                    returnKeyType="done"
+                    onSubmitEditing={() => void handleUpdatePassword()}
+                    className="flex-1 font-sans text-[15px] text-obsidian"
+                  />
+                  <Pressable
+                    onPress={() => setShowConfirmNewPassword((prev) => !prev)}
+                    hitSlop={8}
+                  >
+                    <Text className="font-semibold text-xs text-slate-secondary">
+                      {showConfirmNewPassword ? "Hide" : "Show"}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            </Animated.View>
+
+            <Button
+              label="Save new password"
+              loading={loading}
+              onPress={() => void handleUpdatePassword()}
+              rightIcon={<ArrowRight size={18} color="#FFFFFF" strokeWidth={2.2} />}
+            />
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView className="flex-1 bg-surface">
       <KeyboardAvoidingView behavior="padding" className="flex-1">

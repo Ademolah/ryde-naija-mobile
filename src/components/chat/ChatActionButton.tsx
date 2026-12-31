@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
+import * as Notifications from "expo-notifications";
 import { MessageSquare } from "lucide-react-native";
 import { fetchChatSummary } from "@/lib/chat-api";
 import {
@@ -98,8 +99,21 @@ export function ChatActionButton({
 
     void attachSocket();
 
+    const notifSub = Notifications.addNotificationReceivedListener((notification) => {
+      if (!mounted) return;
+      const data = notification.request.content.data as Record<string, unknown> | undefined;
+      if (data?.type !== "CHAT_MESSAGE" || data?.deliveryId !== deliveryId) return;
+      if (useChatStore.getState().activeChatDeliveryId === deliveryId) return;
+      const current = useChatStore.getState().unreadByDelivery[deliveryId] ?? 0;
+      if (current === 0) {
+        setUnreadCount(deliveryId, 1);
+      }
+      void syncSummary();
+    });
+
     return () => {
       mounted = false;
+      notifSub.remove();
       appStateSub.remove();
       if (activeSocket) {
         activeSocket.off("chat:message", onMessage);
@@ -119,7 +133,7 @@ export function ChatActionButton({
   };
 
   const isDark = variant === "dark";
-  const badgeText = unreadCount > 9 ? "9+" : String(unreadCount);
+  const hasUnread = unreadCount > 0;
 
   return (
     <Pressable
@@ -127,7 +141,7 @@ export function ChatActionButton({
       hitSlop={6}
       accessibilityRole="button"
       accessibilityLabel={
-        unreadCount > 0 ? `Open chat, ${unreadCount} unread` : "Open chat"
+        hasUnread ? `Open chat, ${unreadCount} unread` : "Open chat"
       }
       style={({ pressed }) => [
         label ? styles.pillBtn : styles.iconBtn,
@@ -145,10 +159,14 @@ export function ChatActionButton({
           {label}
         </Text>
       ) : null}
-      {unreadCount > 0 ? (
-        <View style={styles.badge}>
-          <Text style={styles.badgeText}>{badgeText}</Text>
-        </View>
+      {hasUnread ? (
+        <View
+          style={[
+            styles.unreadDot,
+            label ? styles.unreadDotPill : styles.unreadDotIcon,
+            isDark ? styles.unreadDotDark : styles.unreadDotLight,
+          ]}
+        />
       ) : null}
     </Pressable>
   );
@@ -191,25 +209,27 @@ const styles = StyleSheet.create({
   labelDark: {
     color: "#FFFFFF",
   },
-  badge: {
+  unreadDot: {
     position: "absolute",
-    top: -4,
-    right: -4,
-    minWidth: 19,
-    height: 19,
-    borderRadius: 9.5,
-    paddingHorizontal: 5,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
     backgroundColor: "#059669",
-    borderWidth: 2,
-    borderColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
+    borderWidth: 1.5,
   },
-  badgeText: {
-    color: "#FFFFFF",
-    fontSize: 10,
-    fontWeight: "700",
-    fontVariant: ["tabular-nums"],
+  unreadDotIcon: {
+    top: 9,
+    right: 9,
+  },
+  unreadDotPill: {
+    top: 6,
+    right: 6,
+  },
+  unreadDotLight: {
+    borderColor: "#F8FAFC",
+  },
+  unreadDotDark: {
+    borderColor: "#1E293B",
   },
   pressed: {
     opacity: 0.78,
