@@ -156,7 +156,7 @@ export async function registerForPushNotificationsAsync(): Promise<string | null
   }
 
   const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
-  console.log("[PUSH] Expo token:", token);
+  if (__DEV__) console.log("[PUSH] Expo token:", token);
 
   await api.post("/auth/push-token", { expoPushToken: token });
   console.log("[PUSH] Saved token to backend.");

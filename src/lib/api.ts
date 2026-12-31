@@ -13,9 +13,20 @@ function getDevHostOrigin(): string | null {
   return host ? `http://${host}:${DEV_PORT}` : null;
 }
 
-export const API_URL =
+const resolvedApiUrl = (
   process.env.EXPO_PUBLIC_API_URL ??
-  (getDevHostOrigin() ? `${getDevHostOrigin()}/api/v1` : "http://localhost:4000/api/v1");
+  (getDevHostOrigin()
+    ? `${getDevHostOrigin()}/api/v1`
+    : __DEV__
+    ? "http://localhost:4000/api/v1"
+    : "")
+).trim();
+
+if (!resolvedApiUrl || (!__DEV__ && !resolvedApiUrl.startsWith("https://"))) {
+  throw new Error("EXPO_PUBLIC_API_URL must be an https:// URL in release builds");
+}
+
+export const API_URL = resolvedApiUrl;
 
 export const api = axios.create({
   baseURL: API_URL,

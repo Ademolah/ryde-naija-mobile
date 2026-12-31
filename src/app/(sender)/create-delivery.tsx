@@ -84,7 +84,7 @@ export default function CreateDeliveryScreen() {
         setQuote(data);
         setOfferFee(data.recommended);
       } catch (err) {
-        console.log("QUOTE ERROR:", err);
+        if (__DEV__) console.log("QUOTE ERROR:", err);
         if (!active) return;
         setQuote(null);
       } finally {

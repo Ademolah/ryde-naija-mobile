@@ -13,24 +13,37 @@ function getDevHostOrigin(): string | null {
   return host ? `http://${host}:${DEV_PORT}` : null;
 }
 
-export const SOCKET_URL =
+const resolvedSocketUrl = (
   process.env.EXPO_PUBLIC_SOCKET_URL ??
   getDevHostOrigin() ??
-  "http://localhost:4000";
+  (__DEV__ ? "http://localhost:4000" : "")
+).trim();
+
+if (!resolvedSocketUrl || (!__DEV__ && !resolvedSocketUrl.startsWith("https://"))) {
+  throw new Error("EXPO_PUBLIC_SOCKET_URL must be an https:// URL in release builds");
+}
+
+export const SOCKET_URL = resolvedSocketUrl;
 
 let socket: Socket | null = null;
 let pendingSocketPromise: Promise<Socket> | null = null;
 let socketGeneration = 0;
 
+const dynamicAuth = (cb: (data: object) => void) => {
+  void supabase.auth
+    .getSession()
+    .then(({ data }) => {
+      cb({ token: data.session?.access_token });
+    })
+    .catch(() => {
+      cb({});
+    });
+};
+
 export const getSocket = async (): Promise<Socket> => {
   if (socket?.connected) return socket;
 
   if (socket && socket.active) {
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-    if (token) {
-      socket.auth = { token };
-    }
     return socket;
   }
 
@@ -38,9 +51,6 @@ export const getSocket = async (): Promise<Socket> => {
 
   const gen = socketGeneration;
   const createdPromise: Promise<Socket> = (async () => {
-    const { data } = await supabase.auth.getSession();
-    const token = data.session?.access_token;
-
     if (gen !== socketGeneration) {
       return (
         socket ??
@@ -57,7 +67,7 @@ export const getSocket = async (): Promise<Socket> => {
     }
 
     const nextSocket = io(SOCKET_URL, {
-      auth: { token },
+      auth: dynamicAuth,
       transports: ["websocket"],
       reconnection: true,
       reconnectionAttempts: 5,
